@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod color;
+mod icon;
+mod pngexport;
 mod extract;
 mod resolume;
 mod screen;
@@ -25,7 +27,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Palettes Resolume")
             .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([980.0, 640.0]),
+            .with_min_inner_size([980.0, 640.0])
+            .with_icon(std::sync::Arc::new(egui::IconData { rgba: icon::render(64), width: 64, height: 64 })),
         ..Default::default()
     };
     eframe::run_native("Palettes Resolume", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
@@ -105,6 +108,9 @@ struct App {
     status: String,
     overwrite: Option<PathBuf>,
     paste: Option<String>,
+    /// Fenêtre d'export PNG ouverte.
+    png: Option<pngexport::Opts>,
+    png_last: pngexport::Opts,
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -149,6 +155,8 @@ impl App {
             status: String::new(),
             overwrite: None,
             paste: None,
+            png: None,
+            png_last: pngexport::Opts::default(),
         };
         app.refresh_lib();
         CTX.with(|c| *c.borrow_mut() = Some(cc.egui_ctx.clone()));
@@ -476,6 +484,9 @@ impl eframe::App for App {
             self.hide = false;
             self.start_pick(ctx);
         }
+        if ctx.cumulative_frame_nr() == 2 && std::env::var_os("RP_PNG").is_some() {
+            self.png = Some(self.png_last);
+        }
         self.drive_pick();
         self.drive_extraction(ctx);
         self.handle_input(ctx);
@@ -609,6 +620,10 @@ impl App {
                 if ui.button("Exporter en .xml…").clicked() {
                     ui.close();
                     self.export_dialog();
+                }
+                if ui.button("Exporter en PNG…").clicked() {
+                    ui.close();
+                    self.png = Some(self.png_last);
                 }
                 ui.separator();
                 if ui.button("Ouvrir le dossier des palettes").clicked() {
@@ -1129,6 +1144,9 @@ impl App {
                 if ui.button("Exporter .xml…").clicked() {
                     self.export_dialog();
                 }
+                if ui.button("Exporter PNG…").clicked() {
+                    self.png = Some(self.png_last);
+                }
                 ui.label(RichText::new(format!("Fichier : {}", self.target_path().display())).color(theme::TEXT_DIM).small());
             });
     }
@@ -1234,7 +1252,90 @@ impl App {
         });
     }
 
+    fn png_dialog(&mut self, ctx: &egui::Context) {
+        use pngexport::Kind;
+        let Some(mut o) = self.png else { return };
+        let pal = self.palette();
+        let mut keep = true;
+        egui::Window::new("Exporter en PNG")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                egui::Grid::new("png").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Format");
+                    egui::ComboBox::from_id_salt("pngkind").selected_text(o.kind.label()).width(220.0).show_ui(ui, |ui| {
+                        for k in Kind::ALL {
+                            ui.selectable_value(&mut o.kind, k, k.label());
+                        }
+                    });
+                    ui.end_row();
+                    match o.kind {
+                        Kind::Swatches => {
+                            ui.label("Taille d'une case");
+                            ui.add(egui::DragValue::new(&mut o.cell).range(1..=512).suffix(" px"));
+                            ui.end_row();
+                            ui.label("Colonnes");
+                            ui.add(egui::DragValue::new(&mut o.cols).range(1..=256));
+                            ui.end_row();
+                        }
+                        Kind::Strip => {
+                            ui.label("Hauteur");
+                            ui.add(egui::DragValue::new(&mut o.height).range(1..=4096).suffix(" px"));
+                            ui.end_row();
+                        }
+                        Kind::Gradient => {
+                            ui.label("Largeur");
+                            ui.add(egui::DragValue::new(&mut o.width).range(2..=16384).suffix(" px"));
+                            ui.end_row();
+                            ui.label("Hauteur");
+                            ui.add(egui::DragValue::new(&mut o.height).range(1..=4096).suffix(" px"));
+                            ui.end_row();
+                        }
+                    }
+                });
+                let (w, h) = o.size(pal.len());
+                ui.label(RichText::new(format!("Image : {w} × {h} px, {} couleurs", pal.len())).color(theme::TEXT_DIM));
+                // Aperçu à l'échelle.
+                let k = (380.0 / w as f32).min(160.0 / h as f32);
+                let (r, _) = ui.allocate_exact_size(vec2((w as f32 * k).max(2.0), (h as f32 * k).max(2.0)), Sense::hover());
+                match o.kind {
+                    Kind::Swatches => {
+                        let cols = o.cols.clamp(1, pal.len().max(1) as u32) as usize;
+                        let c = o.cell as f32 * k;
+                        for (i, col) in pal.iter().enumerate() {
+                            let q = r.min + vec2((i % cols) as f32 * c, (i / cols) as f32 * c);
+                            ui.painter().rect_filled(Rect::from_min_size(q, vec2(c + 0.5, c + 0.5)), 0.0, c32(*col));
+                        }
+                    }
+                    Kind::Strip => paint_strip(ui.painter(), r, &pal, false),
+                    Kind::Gradient => paint_strip(ui.painter(), r, &pal, true),
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if theme::accent_button(ui, "Enregistrer le PNG…").clicked() {
+                        let name = resolume::file_name(&self.name).trim_end_matches(".xml").to_string() + ".png";
+                        if let Some(p) = rfd::FileDialog::new().set_file_name(name).add_filter("Image PNG", &["png"]).save_file() {
+                            match pngexport::render(&pal, &o, self.space).save(&p) {
+                                Ok(()) => {
+                                    self.status = format!("PNG exporté : {}", p.display());
+                                    keep = false;
+                                }
+                                Err(e) => self.status = format!("Échec de l'export PNG : {e}"),
+                            }
+                        }
+                    }
+                    if ui.button("Annuler").clicked() {
+                        keep = false;
+                    }
+                });
+            });
+        self.png_last = o;
+        self.png = keep.then_some(o);
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.png_dialog(ctx);
         if let Some(path) = self.overwrite.clone() {
             let mut close = false;
             egui::Window::new("Remplacer la palette ?")
