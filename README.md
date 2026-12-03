@@ -6,6 +6,9 @@ Les palettes sont enregistrées dans `Documents\Resolume Arena\Presets\Color Pal
 (ou un autre dossier, via Fichier → Changer de dossier…). Elles servent ensuite partout
 où Resolume propose une palette de couleurs.
 
+> **Resolume déjà ouvert ?** Resolume lit les palettes au démarrage : une palette
+> enregistrée ou modifiée pendant qu'il tourne n'apparaît qu'après l'avoir **redémarré**.
+
 ## Fonctions
 
 - **Roue chromatique**, façon Adobe Color : roue RYB, 10 harmonies (analogue,
