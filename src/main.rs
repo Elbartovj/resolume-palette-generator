@@ -2,6 +2,7 @@
 
 mod color;
 mod icon;
+mod naming;
 mod pngexport;
 mod extract;
 mod resolume;
@@ -108,6 +109,10 @@ struct App {
     status: String,
     overwrite: Option<PathBuf>,
     paste: Option<String>,
+    /// Nom choisi automatiquement d'après la palette (faux dès que l'utilisateur tape un nom).
+    name_auto: bool,
+    name_salt: u64,
+    name_sig: u64,
     /// Fenêtre d'export PNG ouverte.
     png: Option<pngexport::Opts>,
     png_last: pngexport::Opts,
@@ -155,6 +160,12 @@ impl App {
             status: String::new(),
             overwrite: None,
             paste: None,
+            name_auto: true,
+            name_salt: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(1),
+            name_sig: 0,
             png: None,
             png_last: pngexport::Opts::default(),
         };
@@ -197,6 +208,7 @@ impl App {
         self.keys = f.colors.clone();
         self.n = f.colors.len().clamp(1, MAX_COLORS);
         self.name = f.name.clone();
+        self.name_auto = false;
         self.source = Source::File;
         self.lib_sel = Some(f.path.clone());
         self.sel = None;
@@ -256,7 +268,8 @@ impl App {
                 self.set_image(Img { w, h, rgb: i.into_raw() }, name.clone());
                 self.source = Source::ImageAuto;
                 self.extracted_for = None;
-                self.name = name;
+                self.name_auto = true;
+                self.name_sig = 0;
                 self.status = format!("Image chargée ({w}×{h}) : extraction automatique.");
             }
             Err(e) => self.status = format!("Impossible d'ouvrir l'image : {e}"),
@@ -489,6 +502,15 @@ impl eframe::App for App {
         }
         self.drive_pick();
         self.drive_extraction(ctx);
+        // Nom automatique : refait seulement quand l'humeur de la palette change.
+        if self.name_auto {
+            let pal = self.palette();
+            let sig = naming::signature(&pal) ^ self.name_salt;
+            if sig != self.name_sig {
+                self.name = naming::generate(&pal, self.name_salt);
+                self.name_sig = sig;
+            }
+        }
         self.handle_input(ctx);
 
         egui::TopBottomPanel::top("menu").exact_height(26.0).show(ctx, |ui| self.menu(ui, ctx));
@@ -592,7 +614,8 @@ impl App {
                     self.keys = self.wheel.colors();
                     self.n = 5;
                     self.source = Source::Wheel;
-                    self.name = "Ma palette".into();
+                    self.name_auto = true;
+                    self.name_sig = 0;
                     self.tab = Tab::Wheel;
                     self.lib_sel = None;
                     ui.close();
@@ -1065,7 +1088,17 @@ impl App {
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Nom");
-                    ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(200.0));
+                    if ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(200.0)).changed() {
+                        self.name_auto = false;
+                    }
+                    if theme::toggle(ui, self.name_auto, "Autre nom")
+                        .on_hover_text("Tire un nouveau nom inspiré des couleurs.\nAllumé : le nom suit la palette tant que vous n'en tapez pas un vous-même.")
+                        .clicked()
+                    {
+                        self.name_auto = true;
+                        self.name_salt = self.name_salt.wrapping_add(1);
+                        self.name_sig = 0;
+                    }
                     ui.add_space(10.0);
                     ui.label("Couleurs");
                     let mut n = self.n;
