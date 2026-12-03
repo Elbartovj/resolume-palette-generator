@@ -1,0 +1,38 @@
+# Palettes Resolume
+
+Créateur de palettes de couleurs pour Resolume Arena / Avenue (Rust + egui).
+
+Les palettes sont enregistrées dans `Documents\Resolume Arena\Presets\Color Palettes`
+(ou un autre dossier, via Fichier → Changer de dossier…). Elles servent ensuite partout
+où Resolume propose une palette de couleurs.
+
+## Fonctions
+
+- **Roue chromatique**, façon Adobe Color : roue RYB, 10 harmonies (analogue,
+  monochrome, triade, complémentaire, complémentaire divisée, double complémentaire divisée,
+  carré, composée, nuances, personnalisé), de 2 à 12 couleurs sur la roue, réglages
+  teinte / saturation / luminosité.
+- **Image** : extraction automatique dès qu'une image est ouverte ou déposée.
+  - « Dominantes » : k-means en OKLab, les couleurs les plus présentes.
+  - « Variées » : couleurs les plus éloignées les unes des autres, accents compris.
+  - Tri par luminosité, teinte ou fréquence, et repères sur l'image.
+  - Glisser sur l'image prend un dégradé (ligne droite ou lasso) ; un clic ajoute une couleur.
+- **Pipette écran** (Ctrl+E), comme le dégradé d'EmberGen : l'écran est figé (tous les
+  moniteurs), on appuie au début et on relâche à la fin. Deux modes, choisis en haut à droite
+  ou avec la touche L pendant la pipette : **ligne droite**, ou **lasso** qui suit exactement
+  la souris. Un trait montre le tracé, avec une loupe et l'aperçu du dégradé. Un simple clic prend une seule couleur, et Échap ou le clic
+  droit annulent. La capture reste dans l'onglet Image pour refaire la ligne.
+- **Palette** : de 1 à 256 couleurs. Interpolation OKLab / RVB / TSV, en dégradé ou par
+  paliers. On peut modifier, déplacer, dupliquer ou supprimer chaque couleur, et trier.
+  Copier et coller des codes hex fonctionne aussi : Ctrl+V colle une liste de #RRGGBB.
+- **Bibliothèque** : les palettes Resolume existantes, à recharger et modifier.
+
+## Format Resolume
+
+Chaque couleur est un `<Choice name="0xRRGGBBAA 2" value="N"/>`, où `N` est le même entier lu
+à l'envers : `0xAABBGGRR` en décimal. Voir `src/resolume.rs`.
+
+## Compiler
+
+    cargo build --release
+    target\release\resolume-palettes.exe [image ou palette.xml]
