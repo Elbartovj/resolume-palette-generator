@@ -113,6 +113,7 @@ struct App {
     name_auto: bool,
     name_salt: u64,
     name_sig: u64,
+    name_lang: naming::Lang,
     /// Fenêtre d'export PNG ouverte.
     png: Option<pngexport::Opts>,
     png_last: pngexport::Opts,
@@ -166,6 +167,7 @@ impl App {
                 .map(|d| d.as_nanos() as u64)
                 .unwrap_or(1),
             name_sig: 0,
+            name_lang: naming::Lang::Mix,
             png: None,
             png_last: pngexport::Opts::default(),
         };
@@ -505,9 +507,9 @@ impl eframe::App for App {
         // Nom automatique : refait seulement quand l'humeur de la palette change.
         if self.name_auto {
             let pal = self.palette();
-            let sig = naming::signature(&pal) ^ self.name_salt;
+            let sig = naming::signature(&pal) ^ self.name_salt ^ (self.name_lang as u64).wrapping_mul(0x9E37_79B9);
             if sig != self.name_sig {
-                self.name = naming::generate(&pal, self.name_salt);
+                self.name = naming::generate(&pal, self.name_salt, self.name_lang);
                 self.name_sig = sig;
             }
         }
@@ -1098,6 +1100,20 @@ impl App {
                         self.name_auto = true;
                         self.name_salt = self.name_salt.wrapping_add(1);
                         self.name_sig = 0;
+                    }
+                    let before = self.name_lang;
+                    egui::ComboBox::from_id_salt("lang")
+                        .selected_text(self.name_lang.label())
+                        .width(80.0)
+                        .show_ui(ui, |ui| {
+                            for l in naming::Lang::ALL {
+                                ui.selectable_value(&mut self.name_lang, l, l.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text("Langue des noms automatiques");
+                    if self.name_lang != before {
+                        self.name_auto = true;
                     }
                     ui.add_space(10.0);
                     ui.label("Couleurs");

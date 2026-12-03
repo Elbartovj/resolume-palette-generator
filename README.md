@@ -29,6 +29,9 @@ où Resolume propose une palette de couleurs.
   paliers. On peut modifier, déplacer, dupliquer ou supprimer chaque couleur, et trier.
   Copier et coller des codes hex fonctionne aussi : Ctrl+V colle une liste de #RRGGBB.
 - **Bibliothèque** : les palettes Resolume existantes, à recharger et modifier.
+- **Nom automatique** inspiré des couleurs (teintes dominantes et humeur), en français,
+  en anglais ou mélangé : « Lagon électrique », « Les Nuits de Cobalt », « Acid Confetti »,
+  « Braise 808 »… Bouton « Autre nom » pour en tirer un autre.
 
 ## Format Resolume
 
