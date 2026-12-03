@@ -1,0 +1,68 @@
+# Compile l'exe Windows et publie une release à chaque tag « v* » (ex. v0.1.0).
+# La signature passe par SignPath Foundation dès que le secret SIGNPATH_API_TOKEN
+# et les variables SIGNPATH_* sont définis dans le dépôt ; sans eux, l'exe est publié non signé.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Compilation
+        run: cargo build --release
+
+      - name: Préparer l'exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/resolume-palettes.exe dist/PalettesResolume.exe
+
+      - name: Envoyer l'exe non signé
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: PalettesResolume-non-signe
+          path: dist/PalettesResolume.exe
+
+      - name: Signature SignPath
+        if: env.HAS_SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist-signed
+
+      - name: Choisir l'exe à publier
+        shell: pwsh
+        run: |
+          if (Test-Path dist-signed) { Copy-Item dist-signed/*.exe dist/PalettesResolume.exe -Force }
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/PalettesResolume.exe
+          generate_release_notes: true
