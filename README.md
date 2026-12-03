@@ -32,7 +32,17 @@ où Resolume propose une palette de couleurs.
 Chaque couleur est un `<Choice name="0xRRGGBBAA 2" value="N"/>`, où `N` est le même entier lu
 à l'envers : `0xAABBGGRR` en décimal. Voir `src/resolume.rs`.
 
+## Télécharger
+
+L'exe Windows est dans les [Releases](https://github.com/Elbartovj/resolume-palettes/releases).
+Tant qu'il n'est pas signé, Windows peut afficher « Windows a protégé votre ordinateur » :
+cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
+
 ## Compiler
 
     cargo build --release
     target\release\resolume-palettes.exe [image ou palette.xml]
+
+## Licence
+
+MIT, voir [LICENSE](LICENSE).
