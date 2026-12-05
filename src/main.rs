@@ -71,7 +71,16 @@ struct ImgState {
     path: Vec<[f32; 2]>,
     dragging: bool,
     markers: Vec<([f32; 2], Rgb)>,
+    /// Zoom relatif à « ajusté à la fenêtre » (1 = image entière visible).
+    zoom: f32,
+    /// Point de l'image (en pixels) affiché au centre de la vue.
+    center: [f32; 2],
+    /// Échelle affichée à la dernière image (pixels écran par pixel d'image).
+    scale: f32,
 }
+
+/// Zoom maximal : un pixel de l'image occupe au plus ce nombre de pixels écran.
+const MAX_PIXEL_ZOOM: f32 = 48.0;
 
 type ExtractKey = (usize, Method, Sort, u64);
 
@@ -96,6 +105,10 @@ struct App {
 
     pick: Option<(Receiver<Pick>, bool)>,
     hide: bool,
+    /// Ce que prend « Capture d'écran » : tous les écrans, un écran ou une fenêtre.
+    cap_target: screen::Target,
+    /// Écrans et fenêtres proposés (rafraîchis à l'ouverture de la liste).
+    cap_list: Vec<screen::Target>,
     /// Pipette en lasso (suit la souris) plutôt qu'en ligne droite.
     lasso: bool,
 
@@ -151,6 +164,8 @@ impl App {
             extracted_for: None,
             pick: None,
             hide: true,
+            cap_target: screen::Target::All,
+            cap_list: vec![],
             lasso: false,
             dir,
             lib: vec![],
@@ -227,12 +242,14 @@ impl App {
     // ---------------------------------------------------------------- images
 
     fn set_image(&mut self, img: Img, name: String) {
-        // Texture d'affichage limitée à 4096 px ; l'image entière sert aux mesures.
+        // Texture d'affichage limitée (8192 px, ou moins si la carte graphique l'exige) ;
+        // l'image entière sert aux mesures.
         let (w, h) = (img.w, img.h);
         let max = w.max(h);
-        let color = if max > 4096 {
+        let side = self.tex_ctx().input(|i| i.max_texture_side).clamp(2048, 8192) as u32;
+        let color = if max > side {
             let buf = image::RgbImage::from_raw(w, h, img.rgb.clone()).unwrap();
-            let k = 4096.0 / max as f32;
+            let k = side as f32 / max as f32;
             let small = image::imageops::resize(
                 &buf,
                 ((w as f32 * k) as u32).max(1),
@@ -244,7 +261,9 @@ impl App {
             egui::ColorImage::from_rgb([w as usize, h as usize], &img.rgb)
         };
         self.img_gen += 1;
-        let tex = self.tex_ctx().load_texture("image", color, egui::TextureOptions::LINEAR);
+        // Pixels nets quand on zoome, lissés quand l'image est réduite.
+        let opts = egui::TextureOptions { magnification: egui::TextureFilter::Nearest, ..egui::TextureOptions::LINEAR };
+        let tex = self.tex_ctx().load_texture("image", color, opts);
         self.image = Some(ImgState {
             img: Arc::new(img),
             tex,
@@ -253,6 +272,9 @@ impl App {
             path: vec![],
             dragging: false,
             markers: vec![],
+            zoom: 1.0,
+            center: [w as f32 / 2.0, h as f32 / 2.0],
+            scale: 1.0,
         });
         self.tab = Tab::Image;
     }
@@ -295,7 +317,7 @@ impl App {
 
     fn start_capture(&mut self, ctx: &egui::Context) {
         if self.pick.is_none() {
-            self.pick = Some((screen::start_capture(ctx.clone(), self.hide), false));
+            self.pick = Some((screen::start_capture(ctx.clone(), self.hide, self.cap_target.clone()), false));
         }
     }
 
@@ -340,11 +362,15 @@ impl App {
     }
 
     fn drive_pick(&mut self) {
-        let Some((rx, _)) = &self.pick else { return };
+        let Some((rx, was_pick)) = &self.pick else { return };
+        let was_pick = *was_pick;
         let Ok(res) = rx.try_recv() else { return };
         self.pick = None;
         match res {
-            Pick::Cancel => self.status = "Pipette annulée.".into(),
+            Pick::Cancel if was_pick => self.status = "Pipette annulée.".into(),
+            Pick::Cancel => {
+                self.status = format!("Capture impossible ({}) : la fenêtre a peut-être été fermée.", self.cap_target.label())
+            }
             Pick::Point(c) => {
                 if self.tab == Tab::Wheel {
                     self.wheel.set_color(self.wheel.sel, c);
@@ -373,7 +399,11 @@ impl App {
                 );
             }
             Pick::Capture(shot) => {
-                self.set_image(shot, "Capture écran".into());
+                let name = match &self.cap_target {
+                    screen::Target::All => "Capture écran".to_string(),
+                    t => format!("Capture · {}", t.label()),
+                };
+                self.set_image(shot, name);
                 self.source = Source::ImageAuto;
                 self.extracted_for = None;
                 self.status = "Capture d'écran prise : extraction automatique.".into();
@@ -481,6 +511,17 @@ fn grid_cell(n: usize, w: f32, h: f32) -> (usize, f32) {
 }
 
 /// Trait du tracé façon EmberGen (contour sombre, trait blanc, extrémités).
+/// Même écran ou même fenêtre, même si son titre a changé depuis.
+fn same_target(a: &screen::Target, b: &screen::Target) -> bool {
+    use screen::Target::*;
+    match (a, b) {
+        (Monitor { device: x, .. }, Monitor { device: y, .. }) => x == y,
+        (Window { hwnd: x, .. }, Window { hwnd: y, .. }) => x == y,
+        (All, All) => true,
+        _ => false,
+    }
+}
+
 fn paint_path(p: &egui::Painter, pts: &[egui::Pos2]) {
     let (a, b) = (pts[0], pts[pts.len() - 1]);
     p.add(egui::Shape::line(pts.to_vec(), Stroke::new(5.0_f32, Color32::from_black_alpha(200))));
@@ -929,14 +970,56 @@ impl App {
         }
     }
 
+    /// Choix de ce que prend la capture : tous les écrans, un écran, ou une fenêtre d'application.
+    fn capture_target_combo(&mut self, ui: &mut Ui) {
+        let text: String = self.cap_target.label().chars().take(34).collect();
+        let r = egui::ComboBox::from_id_salt("cap_target").selected_text(text).width(230.0).height(420.0).show_ui(ui, |ui| {
+            ui.selectable_value(&mut self.cap_target, screen::Target::All, screen::Target::All.label());
+            let (mons, wins): (Vec<_>, Vec<_>) =
+                self.cap_list.iter().cloned().partition(|t| matches!(t, screen::Target::Monitor { .. }));
+            for t in mons {
+                let l = t.label().to_string();
+                ui.selectable_value(&mut self.cap_target, t, l);
+            }
+            ui.separator();
+            ui.label(RichText::new("Fenêtres (capturées même cachées)").color(theme::TEXT_DIM).small());
+            if wins.is_empty() {
+                ui.label(RichText::new("Aucune fenêtre trouvée").color(theme::TEXT_DIM));
+            }
+            for t in wins {
+                let l = t.label().to_string();
+                ui.selectable_value(&mut self.cap_target, t, l);
+            }
+        });
+        // Liste refaite à chaque ouverture : les fenêtres vont et viennent.
+        if r.response.clicked() || self.cap_list.is_empty() {
+            self.cap_list = screen::monitors();
+            self.cap_list.extend(screen::windows());
+            // Titre à jour pour la source choisie ; si elle a disparu, retour à tous les écrans.
+            self.cap_target = self
+                .cap_list
+                .iter()
+                .find(|t| same_target(t, &self.cap_target))
+                .cloned()
+                .unwrap_or_default();
+        }
+        r.response.on_hover_text("Source de la capture : tous les écrans, un seul écran, ou une application précise");
+    }
+
     fn image_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             if ui.button("Ouvrir une image…").clicked() {
                 self.open_image_dialog();
             }
-            if ui.button("Capture d'écran").on_hover_text("Fige tout l'écran et l'utilise comme image").clicked() {
+            let busy = self.pick.is_some();
+            if ui
+                .add_enabled(!busy, egui::Button::new("Capture d'écran"))
+                .on_hover_text("Capture la source choisie à droite et l'utilise comme image")
+                .clicked()
+            {
                 self.start_capture(ctx);
             }
+            self.capture_target_combo(ui);
             ui.separator();
             ui.label("Extraction");
             egui::ComboBox::from_id_salt("method").selected_text(self.method.label()).width(110.0).show_ui(ui, |ui| {
@@ -966,9 +1049,22 @@ impl App {
             if self.job.is_some() {
                 ui.spinner();
             }
+            if let Some(im) = &mut self.image {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(im.zoom > 1.0, egui::Button::new("Ajuster"))
+                        .on_hover_text("Revenir à l'image entière (double-clic du milieu, ou touche 0)")
+                        .clicked()
+                    {
+                        im.zoom = 1.0;
+                    }
+                    ui.label(RichText::new(format!("{:.0} %", im.scale * 100.0)).color(theme::TEXT_DIM).monospace())
+                        .on_hover_text("Taille d'affichage : 100 % = un pixel de l'image par pixel d'écran");
+                });
+            }
         });
         ui.label(
-            RichText::new("Glissez sur l'image pour prendre un dégradé (ligne droite ou lasso, choix en haut à droite). Vous pouvez aussi déposer une image ou un .xml sur la fenêtre.")
+            RichText::new("Glissez sur l'image pour prendre un dégradé (ligne droite ou lasso, choix en haut à droite). Molette : zoom · clic droit ou du milieu glissé : déplacer. Vous pouvez aussi déposer une image ou un .xml sur la fenêtre.")
                 .color(theme::TEXT_DIM)
                 .small(),
         );
@@ -986,9 +1082,42 @@ impl App {
             return;
         };
         let (w, h) = (im.img.w as f32, im.img.h as f32);
-        let k = (area.width() / w).min(area.height() / h);
-        let rect = Rect::from_center_size(area.center(), vec2(w * k, h * k));
-        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let fit = (area.width() / w).min(area.height() / h);
+        let max_zoom = (MAX_PIXEL_ZOOM / fit).max(1.0);
+        let resp = ui.allocate_rect(area, Sense::click_and_drag());
+
+        // Zoom (molette ou pincement) autour du curseur, déplacement au clic droit / du milieu.
+        let (scroll, pinch, key0) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.key_pressed(egui::Key::Num0)));
+        if let Some(hp) = resp.hover_pos() {
+            let factor = (scroll * 0.0025).exp() * pinch;
+            if (factor - 1.0).abs() > 1e-4 {
+                let k_old = fit * im.zoom;
+                // Point de l'image sous le curseur avant le zoom…
+                let a = [im.center[0] + (hp.x - area.center().x) / k_old, im.center[1] + (hp.y - area.center().y) / k_old];
+                im.zoom = (im.zoom * factor).clamp(1.0, max_zoom);
+                let k_new = fit * im.zoom;
+                // …qui doit y rester après.
+                im.center = [a[0] - (hp.x - area.center().x) / k_new, a[1] - (hp.y - area.center().y) / k_new];
+            }
+        }
+        if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
+            let d = resp.drag_delta() / (fit * im.zoom);
+            im.center = [im.center[0] - d.x, im.center[1] - d.y];
+        }
+        if resp.double_clicked_by(egui::PointerButton::Middle) || (key0 && resp.hovered() && !ui.ctx().wants_keyboard_input()) {
+            im.zoom = 1.0;
+        }
+        im.zoom = im.zoom.clamp(1.0, max_zoom);
+        let k = fit * im.zoom;
+        // Centre limité : l'image reste centrée si elle est plus petite que la vue, sinon ses bords ne quittent pas la vue.
+        let keep = |c: f32, size: f32, view: f32| {
+            let half = view / (2.0 * k);
+            if size <= 2.0 * half { size / 2.0 } else { c.clamp(half, size - half) }
+        };
+        im.center = [keep(im.center[0], w, area.width()), keep(im.center[1], h, area.height())];
+        im.scale = k;
+        let rect = Rect::from_min_size(area.center() - vec2(im.center[0] * k, im.center[1] * k), vec2(w * k, h * k));
+        let on_image = |q: egui::Pos2| rect.contains(q);
         let p = ui.painter_at(area);
         p.image(im.tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         p.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::HOVER), egui::StrokeKind::Outside);
@@ -998,16 +1127,16 @@ impl App {
         let to_scr = |a: [f32; 2]| pos2(rect.left() + a[0] * k, rect.top() + a[1] * k);
 
         let mut new_keys = None;
-        if resp.drag_started() {
+        if resp.drag_started_by(egui::PointerButton::Primary) {
             // Départ au point d'appui, pas là où le glissé a été reconnu.
             let origin = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
-            if let Some(o) = origin {
+            if let Some(o) = origin.filter(|o| on_image(*o)) {
                 im.path = vec![to_img(o)];
                 im.dragging = true;
             }
         }
         if let (true, Some(m)) = (im.dragging, resp.interact_pointer_pos()) {
-            if resp.dragged() || resp.drag_stopped() {
+            if resp.dragged_by(egui::PointerButton::Primary) || resp.drag_stopped_by(egui::PointerButton::Primary) {
                 let b = to_img(m);
                 let a = im.path[0];
                 if self.lasso {
@@ -1023,13 +1152,13 @@ impl App {
                 }
             }
         }
-        if resp.drag_stopped() {
+        if resp.drag_stopped_by(egui::PointerButton::Primary) {
             im.dragging = false;
         }
         // Clic simple : ajoute la couleur du pixel.
         let mut click_color = None;
         if resp.clicked() {
-            if let Some(m) = resp.interact_pointer_pos() {
+            if let Some(m) = resp.interact_pointer_pos().filter(|m| on_image(*m)) {
                 let a = to_img(m);
                 click_color = Some(im.img.sample(a[0], a[1]));
             }
@@ -1048,7 +1177,7 @@ impl App {
             paint_path(&p, &pts);
         }
         // Loupe de la couleur survolée.
-        if let Some(hp) = resp.hover_pos() {
+        if let Some(hp) = resp.hover_pos().filter(|q| on_image(*q)) {
             let a = to_img(hp);
             let c = im.img.sample(a[0], a[1]);
             let r = Rect::from_min_size(hp + vec2(16.0, 16.0), vec2(80.0, 20.0));

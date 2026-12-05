@@ -25,6 +25,10 @@ où Resolume propose une palette de couleurs.
   ou avec la touche L pendant la pipette : **ligne droite**, ou **lasso** qui suit exactement
   la souris. Un trait montre le tracé, avec une loupe et l'aperçu du dégradé. Un simple clic prend une seule couleur, et Échap ou le clic
   droit annulent. La capture reste dans l'onglet Image pour refaire la ligne.
+- **Capture d'écran** (onglet Image) : au choix tous les écrans, un seul écran, ou une
+  fenêtre d'application précise, capturée même si elle est cachée derrière d'autres ou réduite.
+- **Zoom** dans l'image ou la capture : molette (autour du curseur), clic droit ou du milieu
+  glissé pour se déplacer, « Ajuster » ou touche 0 pour revoir l'image entière.
 - **Palette** : de 1 à 256 couleurs. Interpolation OKLab / RVB / TSV, en dégradé ou par
   paliers. On peut modifier, déplacer, dupliquer ou supprimer chaque couleur, et trier.
   Copier et coller des codes hex fonctionne aussi : Ctrl+V colle une liste de #RRGGBB.

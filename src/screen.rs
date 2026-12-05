@@ -30,12 +30,43 @@ pub fn start_pick(ctx: egui::Context, hide: bool, lasso: bool) -> Receiver<Pick>
     rx
 }
 
-/// Capture simple de tout l'écran (pour l'onglet Image).
-pub fn start_capture(ctx: egui::Context, hide: bool) -> Receiver<Pick> {
+/// Ce que la capture d'écran prend.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum Target {
+    /// Tous les écrans (bureau virtuel complet).
+    #[default]
+    All,
+    /// Un seul écran, repéré par son nom de périphérique (\\.\DISPLAY1…).
+    Monitor { device: String, label: String },
+    /// Une fenêtre d'application, même cachée derrière d'autres.
+    Window { hwnd: isize, label: String },
+}
+
+impl Target {
+    pub fn label(&self) -> &str {
+        match self {
+            Target::All => "Tous les écrans",
+            Target::Monitor { label, .. } | Target::Window { label, .. } => label,
+        }
+    }
+}
+
+/// Écrans branchés, dans l'ordre de Windows.
+pub fn monitors() -> Vec<Target> {
+    imp::monitors()
+}
+
+/// Fenêtres d'application visibles dans la barre des tâches (sauf celle-ci).
+pub fn windows() -> Vec<Target> {
+    imp::windows()
+}
+
+/// Capture simple (pour l'onglet Image) : tous les écrans, un écran ou une fenêtre.
+pub fn start_capture(ctx: egui::Context, hide: bool, target: Target) -> Receiver<Pick> {
     let (tx, rx) = channel();
     let me = imp::foreground();
     std::thread::spawn(move || {
-        let r = imp::run(me, hide, None);
+        let r = imp::run_capture(me, hide, &target);
         let _ = tx.send(r);
         ctx.request_repaint();
     });
@@ -44,24 +75,36 @@ pub fn start_capture(ctx: egui::Context, hide: bool) -> Receiver<Pick> {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::Pick;
+    use super::{Pick, Target};
     pub fn foreground() -> isize {
         0
     }
     pub fn run(_: isize, _: bool, _: Option<bool>) -> Pick {
         Pick::Cancel
     }
+    pub fn run_capture(_: isize, _: bool, _: &Target) -> Pick {
+        Pick::Cancel
+    }
+    pub fn monitors() -> Vec<Target> {
+        vec![]
+    }
+    pub fn windows() -> Vec<Target> {
+        vec![]
+    }
 }
 
 #[cfg(windows)]
 mod imp {
-    use super::Pick;
+    use super::{Pick, Target};
     use crate::extract::Img;
     use std::cell::RefCell;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::*;
+    use windows_sys::Win32::Graphics::Dwm::*;
     use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows_sys::Win32::UI::HiDpi::*;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -108,19 +151,42 @@ mod imp {
         }
     }
 
+    impl Shot {
+        /// Image entièrement noire : PrintWindow n'a pas su dessiner la fenêtre.
+        fn is_black(&self) -> bool {
+            self.bgra.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0)
+        }
+    }
+
+    /// Tout le bureau virtuel (tous les écrans).
     unsafe fn capture() -> Option<Shot> {
         let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
         let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        capture_rect(x, y, w, h)
+    }
+
+    /// Une zone de l'écran, en coordonnées du bureau virtuel (pixels physiques).
+    unsafe fn capture_rect(x: i32, y: i32, w: i32, h: i32) -> Option<Shot> {
+        let screen = GetDC(null_mut());
+        let s = grab(screen, x, y, w, h, x, y, SRCCOPY | CAPTUREBLT);
+        ReleaseDC(null_mut(), screen);
+        s
+    }
+
+    /// Copie la zone (sx, sy, w, h) de `src` dans une nouvelle capture placée en (x, y) à l'écran.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn grab(src: HDC, sx: i32, sy: i32, w: i32, h: i32, x: i32, y: i32, rop: ROP_CODE) -> Option<Shot> {
         if w <= 0 || h <= 0 {
             return None;
         }
         let screen = GetDC(null_mut());
         let dc = CreateCompatibleDC(screen);
         let bmp = CreateCompatibleBitmap(screen, w, h);
+        ReleaseDC(null_mut(), screen);
         let old = SelectObject(dc, bmp);
-        BitBlt(dc, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT);
+        BitBlt(dc, 0, 0, w, h, src, sx, sy, rop);
         let mut bi: BITMAPINFO = std::mem::zeroed();
         bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
         bi.bmiHeader.biWidth = w;
@@ -133,8 +199,249 @@ mod imp {
         SelectObject(dc, old);
         GetDIBits(dc, bmp, 0, h as u32, bgra.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS);
         let old = SelectObject(dc, bmp);
-        ReleaseDC(null_mut(), screen);
         Some(Shot { x, y, w, h, dc, bmp, old, bgra })
+    }
+
+    // ------------------------------------------------------------ écrans
+
+    struct Mon {
+        device: String,
+        rect: RECT,
+        primary: bool,
+    }
+
+    unsafe extern "system" fn mon_cb(h: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        let v = &mut *(l as *mut Vec<Mon>);
+        let mut mi: MONITORINFOEXW = std::mem::zeroed();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(h, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO) != 0 {
+            v.push(Mon {
+                device: wstr(&mi.szDevice),
+                rect: mi.monitorInfo.rcMonitor,
+                primary: mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+            });
+        }
+        1
+    }
+
+    /// Écrans triés de gauche à droite, puis de haut en bas.
+    unsafe fn list_monitors() -> Vec<Mon> {
+        let mut v: Vec<Mon> = vec![];
+        EnumDisplayMonitors(null_mut(), null(), Some(mon_cb), &mut v as *mut Vec<Mon> as LPARAM);
+        v.sort_by_key(|m| (m.rect.left, m.rect.top));
+        v
+    }
+
+    fn wstr(s: &[u16]) -> String {
+        let n = s.iter().position(|&c| c == 0).unwrap_or(s.len());
+        String::from_utf16_lossy(&s[..n])
+    }
+
+    /// Exécute `f` en coordonnées physiques (sensible au DPI de chaque écran).
+    unsafe fn physical<T>(f: impl FnOnce() -> T) -> T {
+        let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let r = f();
+        if !old.is_null() {
+            SetThreadDpiAwarenessContext(old);
+        }
+        r
+    }
+
+    pub fn monitors() -> Vec<Target> {
+        unsafe {
+            physical(|| {
+                list_monitors()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        let (w, h) = (m.rect.right - m.rect.left, m.rect.bottom - m.rect.top);
+                        let main = if m.primary { "  (principal)" } else { "" };
+                        Target::Monitor { label: format!("Écran {} · {w}×{h}{main}", i + 1), device: m.device }
+                    })
+                    .collect()
+            })
+        }
+    }
+
+    // ------------------------------------------------------------ fenêtres
+
+    unsafe extern "system" fn win_cb(h: HWND, l: LPARAM) -> BOOL {
+        (*(l as *mut Vec<HWND>)).push(h);
+        1
+    }
+
+    unsafe fn cloaked(h: HWND) -> bool {
+        let mut c: u32 = 0;
+        DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, &mut c as *mut u32 as _, 4) == 0 && c != 0
+    }
+
+    unsafe fn process_name(pid: u32) -> Option<String> {
+        let hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if hp.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(hp, 0, buf.as_mut_ptr(), &mut n) != 0;
+        CloseHandle(hp);
+        if !ok {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buf[..n as usize]);
+        std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned())
+    }
+
+    pub fn windows() -> Vec<Target> {
+        unsafe {
+            physical(|| {
+                let mut hs: Vec<HWND> = vec![];
+                EnumWindows(Some(win_cb), &mut hs as *mut Vec<HWND> as LPARAM);
+                let me = GetCurrentProcessId();
+                let mut out = vec![];
+                for h in hs {
+                    // Fenêtres « de la barre des tâches » : visibles, sans propriétaire, pas d'outil.
+                    if IsWindowVisible(h) == 0 || !GetWindow(h, GW_OWNER).is_null() || cloaked(h) {
+                        continue;
+                    }
+                    if GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0 {
+                        continue;
+                    }
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(h, &mut pid);
+                    if pid == me {
+                        continue;
+                    }
+                    let mut cls = [0u16; 64];
+                    GetClassNameW(h, cls.as_mut_ptr(), cls.len() as i32);
+                    if matches!(wstr(&cls).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+                        continue;
+                    }
+                    let mut t = [0u16; 512];
+                    GetWindowTextW(h, t.as_mut_ptr(), t.len() as i32);
+                    let title = wstr(&t);
+                    let title = title.trim();
+                    if title.is_empty() {
+                        continue;
+                    }
+                    let mut label: String = title.chars().take(48).collect();
+                    if title.chars().count() > 48 {
+                        label.push('…');
+                    }
+                    if let Some(exe) = process_name(pid) {
+                        label += &format!("  ·  {exe}");
+                    }
+                    if IsIconic(h) != 0 {
+                        label += "  (réduite)";
+                    }
+                    out.push(Target::Window { hwnd: h as isize, label });
+                }
+                out
+            })
+        }
+    }
+
+    /// Dessine la fenêtre avec PrintWindow : marche même si elle est cachée par d'autres.
+    unsafe fn print_window(hwnd: HWND) -> Option<Shot> {
+        // Rectangles physiques (le fil est déjà en mode DPI par écran).
+        let mut wr: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut wr);
+        let mut fr = wr;
+        DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, &mut fr as *mut RECT as _, std::mem::size_of::<RECT>() as u32);
+        // PrintWindow dessine à la taille que voit la fenêtre elle-même : pour une
+        // application non adaptée au DPI, c'est la taille avant l'agrandissement de Windows.
+        let old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd));
+        let mut wl: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut wl);
+        let (lw, lh) = (wl.right - wl.left, wl.bottom - wl.top);
+        let (pw, ph) = (wr.right - wr.left, wr.bottom - wr.top);
+        if lw <= 0 || lh <= 0 || pw <= 0 || ph <= 0 {
+            SetThreadDpiAwarenessContext(old);
+            return None;
+        }
+        let screen = GetDC(null_mut());
+        let tmp = CreateCompatibleDC(screen);
+        let tb = CreateCompatibleBitmap(screen, lw, lh);
+        ReleaseDC(null_mut(), screen);
+        let to = SelectObject(tmp, tb);
+        let ok = PrintWindow(hwnd, tmp, PW_RENDERFULLCONTENT) != 0;
+        SetThreadDpiAwarenessContext(old);
+
+        // On retire les bordures invisibles (ombre) autour de la fenêtre.
+        let (kx, ky) = (lw as f32 / pw as f32, lh as f32 / ph as f32);
+        let cx = (((fr.left - wr.left) as f32 * kx).round() as i32).clamp(0, lw - 1);
+        let cy = (((fr.top - wr.top) as f32 * ky).round() as i32).clamp(0, lh - 1);
+        let cw = (((fr.right - fr.left) as f32 * kx).round() as i32).min(lw - cx);
+        let ch = (((fr.bottom - fr.top) as f32 * ky).round() as i32).min(lh - cy);
+        let shot = if ok { grab(tmp, cx, cy, cw, ch, fr.left, fr.top, SRCCOPY) } else { None };
+        SelectObject(tmp, to);
+        DeleteObject(tb);
+        DeleteDC(tmp);
+        shot
+    }
+
+    /// Plan B : met la fenêtre au premier plan et copie l'écran à sa place.
+    unsafe fn screen_window(hwnd: HWND) -> Option<Shot> {
+        let mut fr: RECT = std::mem::zeroed();
+        if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, &mut fr as *mut RECT as _, std::mem::size_of::<RECT>() as u32) != 0 {
+            GetWindowRect(hwnd, &mut fr);
+        }
+        SetForegroundWindow(hwnd);
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        // Limité au bureau virtuel.
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vr = vx + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vb = vy + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        let (l, t) = (fr.left.max(vx), fr.top.max(vy));
+        let (r, b) = (fr.right.min(vr), fr.bottom.min(vb));
+        capture_rect(l, t, r - l, b - t)
+    }
+
+    unsafe fn capture_window(hwnd: HWND) -> Option<Shot> {
+        if IsWindow(hwnd) == 0 {
+            return None;
+        }
+        // Une fenêtre réduite n'a rien à dessiner : on la rouvre le temps de la capture.
+        let iconic = IsIconic(hwnd) != 0;
+        if iconic {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        // Certaines applis (OpenGL, vidéo protégée…) rendent du noir avec PrintWindow.
+        let shot = print_window(hwnd).filter(|s| !s.is_black()).or_else(|| screen_window(hwnd));
+        if iconic {
+            ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        }
+        shot
+    }
+
+    pub fn run_capture(me: isize, hide: bool, target: &Target) -> Pick {
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let me = me as HWND;
+            let window = matches!(target, Target::Window { .. });
+            // Une fenêtre se capture même cachée : inutile de réduire l'appli.
+            let hide = hide && !window && !me.is_null();
+            if hide {
+                ShowWindow(me, SW_MINIMIZE);
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+            let shot = match target {
+                Target::All => capture(),
+                Target::Monitor { device, .. } => match list_monitors().into_iter().find(|m| &m.device == device) {
+                    Some(m) => capture_rect(m.rect.left, m.rect.top, m.rect.right - m.rect.left, m.rect.bottom - m.rect.top),
+                    None => capture(), // écran débranché depuis : on prend tout
+                },
+                Target::Window { hwnd, .. } => capture_window(*hwnd as HWND),
+            };
+            if hide {
+                ShowWindow(me, SW_RESTORE);
+            }
+            if (hide || window) && !me.is_null() {
+                SetForegroundWindow(me);
+            }
+            shot.map_or(Pick::Cancel, |s| Pick::Capture(s.to_img()))
+        }
     }
 
     struct Ov {
