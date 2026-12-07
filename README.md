@@ -1,4 +1,4 @@
-# Palettes Resolume
+# Resolume Palette Generator
 
 Créateur de palettes de couleurs pour Resolume Arena / Avenue (Rust + egui).
 
@@ -48,7 +48,7 @@ Chaque couleur est un `<Choice name="0xRRGGBBAA 2" value="N"/>`, où `N` est le 
 
 ## Télécharger
 
-L'exe Windows est dans les [Releases](https://github.com/Elbartovj/resolume-palettes/releases).
+L'exe Windows est dans les [Releases](https://github.com/Elbartovj/resolume-palette-generator/releases).
 Tant qu'il n'est pas signé, Windows peut afficher « Windows a protégé votre ordinateur » :
 cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 

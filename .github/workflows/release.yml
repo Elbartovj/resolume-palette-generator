@@ -34,14 +34,14 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/resolume-palettes.exe dist/PalettesResolume.exe
+          Copy-Item target/release/resolume-palettes.exe dist/ResolumePaletteGenerator.exe
 
       - name: Envoyer l'exe non signé
         id: unsigned
         uses: actions/upload-artifact@v7
         with:
-          name: PalettesResolume-non-signe
-          path: dist/PalettesResolume.exe
+          name: ResolumePaletteGenerator-non-signe
+          path: dist/ResolumePaletteGenerator.exe
 
       - name: Signature SignPath
         if: env.HAS_SIGNPATH == 'true'
@@ -58,11 +58,11 @@ jobs:
       - name: Choisir l'exe à publier
         shell: pwsh
         run: |
-          if (Test-Path dist-signed) { Copy-Item dist-signed/*.exe dist/PalettesResolume.exe -Force }
+          if (Test-Path dist-signed) { Copy-Item dist-signed/*.exe dist/ResolumePaletteGenerator.exe -Force }
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v3
         with:
-          files: dist/PalettesResolume.exe
+          files: dist/ResolumePaletteGenerator.exe
           generate_release_notes: true

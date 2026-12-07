@@ -12,8 +12,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ico.to_str().unwrap());
-        res.set("FileDescription", "Palettes Resolume");
-        res.set("ProductName", "Palettes Resolume");
+        res.set("FileDescription", "Resolume Palette Generator");
+        res.set("ProductName", "Resolume Palette Generator");
         res.compile().expect("compilation des ressources Windows (rc.exe)");
     }
 }

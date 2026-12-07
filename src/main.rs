@@ -29,13 +29,13 @@ fn main() -> eframe::Result {
     i18n::init();
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Palettes Resolume")
+            .with_title("Resolume Palette Generator")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([980.0, 640.0])
             .with_icon(std::sync::Arc::new(egui::IconData { rgba: icon::render(64), width: 64, height: 64 })),
         ..Default::default()
     };
-    eframe::run_native("Palettes Resolume", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("Resolume Palette Generator", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -665,7 +665,7 @@ impl App {
 
     fn menu(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.label(RichText::new("PALETTES").color(theme::ACCENT).strong());
+            ui.label(RichText::new("RESOLUME PALETTE GENERATOR").color(theme::ACCENT).strong());
             ui.add_space(8.0);
             ui.menu_button(tr!("Fichier", "File", "Arquivo"), |ui| {
                 if ui.button(tr!("Nouvelle palette", "New palette", "Nova paleta")).clicked() {
