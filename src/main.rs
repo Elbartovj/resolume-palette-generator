@@ -121,6 +121,8 @@ struct App {
     lib_sel: Option<PathBuf>,
 
     sel: Option<usize>,
+    /// Case de la palette en cours de glisser-déposer.
+    drag_from: Option<usize>,
     hex_edit: String,
     status: String,
     overwrite: Option<PathBuf>,
@@ -175,6 +177,7 @@ impl App {
             filter: String::new(),
             lib_sel: None,
             sel: None,
+            drag_from: None,
             hex_edit: String::new(),
             status: String::new(),
             overwrite: None,
@@ -1378,7 +1381,7 @@ impl App {
     }
 
     fn swatch_grid(&mut self, ui: &mut Ui, area: Rect, pal: &[Rgb]) {
-        let resp = ui.allocate_rect(area, Sense::click());
+        let resp = ui.allocate_rect(area, Sense::click_and_drag());
         let (cols, cell) = grid_cell(pal.len(), area.width(), area.height());
         let p = ui.painter_at(area);
         let gap = if cell >= 10.0 { 1.0 } else { 0.0 };
@@ -1403,10 +1406,56 @@ impl App {
             p.rect_stroke(r.expand(1.0), 2.0, Stroke::new(3.0_f32, Color32::BLACK), egui::StrokeKind::Inside);
             p.rect_stroke(r.expand(1.0), 2.0, Stroke::new(1.5_f32, Color32::WHITE), egui::StrokeKind::Inside);
         }
-        if let Some(i) = resp.hover_pos().and_then(hit) {
+        // Glisser-déposer : on attrape une case et on la lâche à sa nouvelle place.
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            self.drag_from = ui.input(|i| i.pointer.press_origin()).and_then(hit);
+        }
+        if let Some(from) = self.drag_from.filter(|&f| f < pal.len()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let target = resp.interact_pointer_pos().and_then(hit);
+            // Case d'origine estompée, place d'arrivée encadrée, couleur qui suit la souris.
+            p.rect_filled(cell_rect(from).shrink(gap), 0.0, Color32::from_black_alpha(170));
+            if let Some(t) = target.filter(|&t| t != from) {
+                let r = cell_rect(t);
+                let edge = if t < from { r.left() } else { r.right() };
+                p.line_segment([pos2(edge, r.top()), pos2(edge, r.bottom())], Stroke::new(3.0_f32, Color32::WHITE));
+                p.rect_stroke(r, 0.0, Stroke::new(1.5_f32, theme::ACCENT), egui::StrokeKind::Inside);
+            }
+            if let Some(m) = resp.interact_pointer_pos() {
+                let s = cell.clamp(18.0, 40.0);
+                let g = Rect::from_center_size(m, vec2(s, s));
+                let top = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag_swatch")));
+                top.rect_filled(g.expand(2.0), 3.0, Color32::BLACK);
+                top.rect_filled(g, 2.0, c32(pal[from]));
+            }
+            if resp.drag_stopped() {
+                self.drag_from = None;
+                if let Some(t) = target.filter(|&t| t != from) {
+                    self.materialize();
+                    let c = self.keys.remove(from);
+                    self.keys.insert(t, c);
+                    self.sel = Some(t);
+                    self.hex_edit = hex(c);
+                    self.status = tr!("Couleur n° {} déplacée en n° {}.", "Color #{} moved to #{}.", "Cor n.º {} movida para n.º {}."; from + 1, t + 1);
+                }
+            }
+        } else if let Some(i) = resp.hover_pos().and_then(hit) {
             let r = cell_rect(i);
             p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
-            resp.clone().on_hover_text(tr!("{}  ·  n° {}", "{}  ·  #{}", "{}  ·  n.º {}"; hex(pal[i]), i + 1));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            resp.clone().on_hover_text(tr!(
+                "{}  ·  n° {}
+Glisser pour déplacer",
+                "{}  ·  #{}
+Drag to move",
+                "{}  ·  n.º {}
+Arraste para mover";
+                hex(pal[i]),
+                i + 1
+            ));
+        }
+        if resp.drag_stopped() {
+            self.drag_from = None;
         }
         if resp.clicked() {
             self.sel = resp.interact_pointer_pos().and_then(hit);
