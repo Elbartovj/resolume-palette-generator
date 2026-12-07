@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod i18n;
 mod color;
 mod icon;
 mod naming;
@@ -24,6 +26,7 @@ const MAX_COLORS: usize = 256;
 const LINE_SAMPLES: usize = 512;
 
 fn main() -> eframe::Result {
+    i18n::init();
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Palettes Resolume")
@@ -53,11 +56,11 @@ enum Source {
 impl Source {
     fn label(self) -> &'static str {
         match self {
-            Source::Manual => "édition manuelle",
-            Source::Wheel => "roue chromatique",
-            Source::ImageAuto => "extraction automatique",
-            Source::Line => "ligne (pipette)",
-            Source::File => "palette Resolume",
+            Source::Manual => tr!("édition manuelle", "manual edit", "edição manual"),
+            Source::Wheel => tr!("roue chromatique", "color wheel", "roda de cores"),
+            Source::ImageAuto => tr!("extraction automatique", "auto extraction", "extração automática"),
+            Source::Line => tr!("ligne (pipette)", "line (eyedropper)", "linha (conta-gotas)"),
+            Source::File => tr!("palette Resolume", "Resolume palette", "paleta do Resolume"),
         }
     }
 }
@@ -152,7 +155,7 @@ impl App {
             steps: false,
             keys,
             source: Source::Wheel,
-            name: "Ma palette".into(),
+            name: tr!("Ma palette", "My palette", "Minha paleta").into(),
             tab: Tab::Wheel,
             wheel,
             image: None,
@@ -182,7 +185,7 @@ impl App {
                 .map(|d| d.as_nanos() as u64)
                 .unwrap_or(1),
             name_sig: 0,
-            name_lang: naming::Lang::Mix,
+            name_lang: if i18n::lang() == i18n::Ui::Fr { naming::Lang::Mix } else { naming::Lang::En },
             png: None,
             png_last: pngexport::Opts::default(),
         };
@@ -229,13 +232,13 @@ impl App {
         self.source = Source::File;
         self.lib_sel = Some(f.path.clone());
         self.sel = None;
-        self.status = format!("Palette « {} » chargée ({} couleurs).", f.name, f.colors.len());
+        self.status = tr!("Palette « {} » chargée ({} couleurs).", "Palette \"{}\" loaded ({} colors).", "Paleta \"{}\" carregada ({} cores)."; f.name, f.colors.len());
     }
 
     fn import_xml(&mut self, path: &Path) {
         match resolume::read(path) {
             Some(f) if !f.colors.is_empty() => self.load_file(&f),
-            _ => self.status = format!("{} n'est pas une palette Resolume.", path.display()),
+            _ => self.status = tr!("{} n'est pas une palette Resolume.", "{} is not a Resolume palette.", "{} não é uma paleta do Resolume."; path.display()),
         }
     }
 
@@ -294,15 +297,15 @@ impl App {
                 self.extracted_for = None;
                 self.name_auto = true;
                 self.name_sig = 0;
-                self.status = format!("Image chargée ({w}×{h}) : extraction automatique.");
+                self.status = tr!("Image chargée ({}×{}) : extraction automatique.", "Image loaded ({}×{}): auto extraction.", "Imagem carregada ({}×{}): extração automática."; w, h);
             }
-            Err(e) => self.status = format!("Impossible d'ouvrir l'image : {e}"),
+            Err(e) => self.status = tr!("Impossible d'ouvrir l'image : {}", "Cannot open the image: {}", "Não foi possível abrir a imagem: {}"; e),
         }
     }
 
     fn open_image_dialog(&mut self) {
         if let Some(p) = rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff"])
+            .add_filter(tr!("Images", "Images", "Imagens"), &["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff"])
             .pick_file()
         {
             self.open_image_path(&p);
@@ -334,9 +337,9 @@ impl App {
                     let name = im.name.clone();
                     self.set_keys(res.colors, Source::ImageAuto);
                     self.extracted_for = Some(key);
-                    self.status = format!("{k} couleurs extraites de « {name} ».");
+                    self.status = tr!("{} couleurs extraites de « {} ».", "{} colors extracted from \"{}\".", "{} cores extraídas de \"{}\"."; k, name);
                     if k < self.n {
-                        self.status += &format!(" L'image n'a que {k} couleurs distinctes : le reste est interpolé.");
+                        self.status += &tr!(" L'image n'a que {} couleurs distinctes : le reste est interpolé.", " The image only has {} distinct colors: the rest is interpolated.", " A imagem só tem {} cores distintas: o resto é interpolado."; k);
                     }
                 }
             }
@@ -367,9 +370,9 @@ impl App {
         let Ok(res) = rx.try_recv() else { return };
         self.pick = None;
         match res {
-            Pick::Cancel if was_pick => self.status = "Pipette annulée.".into(),
+            Pick::Cancel if was_pick => self.status = tr!("Pipette annulée.", "Eyedropper canceled.", "Conta-gotas cancelado.").into(),
             Pick::Cancel => {
-                self.status = format!("Capture impossible ({}) : la fenêtre a peut-être été fermée.", self.cap_target.label())
+                self.status = tr!("Capture impossible ({}) : la fenêtre a peut-être été fermée.", "Capture failed ({}): the window may have been closed.", "Falha na captura ({}): a janela pode ter sido fechada."; self.cap_target.label())
             }
             Pick::Point(c) => {
                 if self.tab == Tab::Wheel {
@@ -383,30 +386,40 @@ impl App {
                         self.sel = Some(self.n - 1);
                     }
                 }
-                self.status = format!("Couleur prise : {}", hex(c));
+                self.status = tr!("Couleur prise : {}", "Color picked: {}", "Cor capturada: {}"; hex(c));
             }
             Pick::Line { shot, path } => {
                 let keys = shot.sample_path(&path, LINE_SAMPLES);
                 let lasso = path.len() > 2;
-                self.set_image(shot, "Capture écran".into());
+                self.set_image(shot, tr!("Capture écran", "Screenshot", "Captura de tela").into());
                 if let Some(im) = &mut self.image {
                     im.path = path;
                 }
                 self.set_keys(keys, Source::Line);
-                self.status = format!(
-                    "Dégradé pris le long {}. Glissez sur la capture pour refaire le tracé.",
-                    if lasso { "du lasso" } else { "de la ligne" }
-                );
+                self.status = if lasso {
+                    tr!(
+                        "Dégradé pris le long du lasso. Glissez sur la capture pour refaire le tracé.",
+                        "Gradient taken along the lasso. Drag on the capture to redraw it.",
+                        "Degradê capturado ao longo do laço. Arraste na captura para refazer o traço."
+                    )
+                } else {
+                    tr!(
+                        "Dégradé pris le long de la ligne. Glissez sur la capture pour refaire le tracé.",
+                        "Gradient taken along the line. Drag on the capture to redraw it.",
+                        "Degradê capturado ao longo da linha. Arraste na captura para refazer o traço."
+                    )
+                }
+                .into();
             }
             Pick::Capture(shot) => {
                 let name = match &self.cap_target {
-                    screen::Target::All => "Capture écran".to_string(),
+                    screen::Target::All => tr!("Capture écran", "Screenshot", "Captura de tela").to_string(),
                     t => format!("Capture · {}", t.label()),
                 };
                 self.set_image(shot, name);
                 self.source = Source::ImageAuto;
                 self.extracted_for = None;
-                self.status = "Capture d'écran prise : extraction automatique.".into();
+                self.status = tr!("Capture d'écran prise : extraction automatique.", "Screenshot taken: auto extraction.", "Captura de tela feita: extração automática.").into();
             }
         }
     }
@@ -423,26 +436,26 @@ impl App {
             self.overwrite = Some(path);
             return;
         }
-        let name = if self.name.trim().is_empty() { "Sans titre".to_string() } else { self.name.trim().to_string() };
+        let name = if self.name.trim().is_empty() { tr!("Sans titre", "Untitled", "Sem título").to_string() } else { self.name.trim().to_string() };
         match resolume::write(&path, &name, &self.palette()) {
             Ok(()) => {
-                self.status = format!("Enregistrée : {}", path.display());
+                self.status = tr!("Enregistrée : {}", "Saved: {}", "Salva: {}"; path.display());
                 self.refresh_lib();
                 self.lib_sel = Some(path);
             }
-            Err(e) => self.status = format!("Échec de l'enregistrement : {e}"),
+            Err(e) => self.status = tr!("Échec de l'enregistrement : {}", "Save failed: {}", "Falha ao salvar: {}"; e),
         }
     }
 
     fn export_dialog(&mut self) {
         if let Some(p) = rfd::FileDialog::new()
             .set_file_name(resolume::file_name(&self.name))
-            .add_filter("Palette Resolume", &["xml"])
+            .add_filter(tr!("Palette Resolume", "Resolume palette", "Paleta do Resolume"), &["xml"])
             .save_file()
         {
             match resolume::write(&p, self.name.trim(), &self.palette()) {
-                Ok(()) => self.status = format!("Exportée : {}", p.display()),
-                Err(e) => self.status = format!("Échec de l'export : {e}"),
+                Ok(()) => self.status = tr!("Exportée : {}", "Exported: {}", "Exportada: {}"; p.display()),
+                Err(e) => self.status = tr!("Échec de l'export : {}", "Export failed: {}", "Falha na exportação: {}"; e),
             }
         }
     }
@@ -565,7 +578,7 @@ impl eframe::App for App {
                     ui.label(RichText::new(&self.status).color(theme::TEXT_DIM).small());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!("{} couleurs · source : {}", self.n, self.source.label()))
+                            RichText::new(tr!("{} couleurs · source : {}", "{} colors · source: {}", "{} cores · origem: {}"; self.n, self.source.label()))
                                 .color(theme::TEXT_DIM)
                                 .small(),
                         );
@@ -621,7 +634,7 @@ impl App {
                         let k = cols.len().min(MAX_COLORS);
                         self.set_keys(cols[..k].to_vec(), Source::Manual);
                         self.n = k;
-                        self.status = format!("{k} couleurs collées.");
+                        self.status = tr!("{} couleurs collées.", "{} colors pasted.", "{} cores coladas."; k);
                     }
                 }
                 egui::Event::Key { key, pressed: true, modifiers, .. } => match key {
@@ -651,8 +664,8 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.label(RichText::new("PALETTES").color(theme::ACCENT).strong());
             ui.add_space(8.0);
-            ui.menu_button("Fichier", |ui| {
-                if ui.button("Nouvelle palette").clicked() {
+            ui.menu_button(tr!("Fichier", "File", "Arquivo"), |ui| {
+                if ui.button(tr!("Nouvelle palette", "New palette", "Nova paleta")).clicked() {
                     self.wheel = wheel::Wheel::default();
                     self.keys = self.wheel.colors();
                     self.n = 5;
@@ -664,53 +677,64 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Ouvrir une image…    Ctrl+O").clicked() {
+                if ui.button(tr!("Ouvrir une image…    Ctrl+O", "Open an image…    Ctrl+O", "Abrir uma imagem…    Ctrl+O")).clicked() {
                     ui.close();
                     self.open_image_dialog();
                 }
-                if ui.button("Importer une palette .xml…").clicked() {
+                if ui.button(tr!("Importer une palette .xml…", "Import an .xml palette…", "Importar uma paleta .xml…")).clicked() {
                     ui.close();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("Palette Resolume", &["xml"]).pick_file() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter(tr!("Palette Resolume", "Resolume palette", "Paleta do Resolume"), &["xml"]).pick_file() {
                         self.import_xml(&p);
                     }
                 }
-                if ui.button("Coller des codes hex…").clicked() {
+                if ui.button(tr!("Coller des codes hex…", "Paste hex codes…", "Colar códigos hex…")).clicked() {
                     ui.close();
                     self.paste = Some(String::new());
                 }
                 ui.separator();
-                if ui.button("Enregistrer dans Resolume    Ctrl+S").clicked() {
+                if ui.button(tr!("Enregistrer dans Resolume    Ctrl+S", "Save to Resolume    Ctrl+S", "Salvar no Resolume    Ctrl+S")).clicked() {
                     ui.close();
                     self.save(false);
                 }
-                if ui.button("Exporter en .xml…").clicked() {
+                if ui.button(tr!("Exporter en .xml…", "Export as .xml…", "Exportar como .xml…")).clicked() {
                     ui.close();
                     self.export_dialog();
                 }
-                if ui.button("Exporter en PNG…").clicked() {
+                if ui.button(tr!("Exporter en PNG…", "Export as PNG…", "Exportar como PNG…")).clicked() {
                     ui.close();
                     self.png = Some(self.png_last);
                 }
                 ui.separator();
-                if ui.button("Ouvrir le dossier des palettes").clicked() {
+                if ui.button(tr!("Ouvrir le dossier des palettes", "Open the palettes folder", "Abrir a pasta das paletas")).clicked() {
                     ui.close();
                     let _ = std::process::Command::new("explorer").arg(&self.dir).spawn();
                 }
-                if ui.button("Changer de dossier…").clicked() {
+                if ui.button(tr!("Changer de dossier…", "Change folder…", "Mudar de pasta…")).clicked() {
                     ui.close();
                     self.choose_dir();
                 }
             });
-            ui.menu_button("Outils", |ui| {
-                if ui.button("Pipette écran    Ctrl+E").clicked() {
+            ui.menu_button(tr!("Outils", "Tools", "Ferramentas"), |ui| {
+                if ui.button(tr!("Pipette écran    Ctrl+E", "Screen eyedropper    Ctrl+E", "Conta-gotas de tela    Ctrl+E")).clicked() {
                     ui.close();
                     self.start_pick(ctx);
                 }
-                if ui.button("Capture d'écran → image").clicked() {
+                if ui.button(tr!("Capture d'écran → image", "Screenshot → image", "Captura de tela → imagem")).clicked() {
                     ui.close();
                     self.start_capture(ctx);
                 }
-                ui.checkbox(&mut self.hide, "Réduire la fenêtre pendant la pipette");
+                ui.checkbox(
+                    &mut self.hide,
+                    tr!("Réduire la fenêtre pendant la pipette", "Minimize the window while picking", "Minimizar a janela durante o conta-gotas"),
+                );
+            });
+            ui.menu_button(tr!("Langue", "Language", "Idioma"), |ui| {
+                for l in i18n::Ui::ALL {
+                    if ui.radio(i18n::lang() == l, l.native()).clicked() {
+                        i18n::set(l);
+                        ui.close();
+                    }
+                }
             });
         });
     }
@@ -719,8 +743,8 @@ impl App {
 
     fn library(&mut self, ui: &mut Ui) {
         let mut refresh = false;
-        theme::header(ui, "Palettes Resolume", |ui| {
-            if ui.small_button("⟳").on_hover_text("Relire le dossier").clicked() {
+        theme::header(ui, tr!("Palettes Resolume", "Resolume palettes", "Paletas do Resolume"), |ui| {
+            if ui.small_button("⟳").on_hover_text(tr!("Relire le dossier", "Reload the folder", "Recarregar a pasta")).clicked() {
                 refresh = true;
             }
         });
@@ -730,7 +754,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Rechercher…").desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(tr!("Rechercher…", "Search…", "Pesquisar…")).desired_width(f32::INFINITY));
         });
         ui.add_space(2.0);
         let mut load: Option<usize> = None;
@@ -775,11 +799,11 @@ impl App {
                     load = Some(i);
                 }
                 resp.context_menu(|ui| {
-                    if ui.button("Charger").clicked() {
+                    if ui.button(tr!("Charger", "Load", "Carregar")).clicked() {
                         load = Some(i);
                         ui.close();
                     }
-                    if ui.button("Afficher dans l'Explorateur").clicked() {
+                    if ui.button(tr!("Afficher dans l'Explorateur", "Show in Explorer", "Mostrar no Explorador")).clicked() {
                         reveal = Some(p.path.clone());
                         ui.close();
                     }
@@ -787,7 +811,7 @@ impl App {
             }
             if self.lib.is_empty() {
                 ui.add_space(10.0);
-                ui.label(RichText::new("Aucune palette dans ce dossier.").color(theme::TEXT_DIM));
+                ui.label(RichText::new(tr!("Aucune palette dans ce dossier.", "No palettes in this folder.", "Nenhuma paleta nesta pasta.")).color(theme::TEXT_DIM));
             }
         });
         if let Some(i) = load {
@@ -806,10 +830,10 @@ impl App {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
         ui.painter().rect_filled(bar, 0.0, theme::HEADER);
         let mut x = bar.left() + 4.0;
-        for (t, label) in [(Tab::Wheel, "Roue chromatique"), (Tab::Image, "Image")] {
+        for (t, label) in [(Tab::Wheel, tr!("Roue chromatique", "Color wheel", "Roda de cores")), (Tab::Image, tr!("Image", "Image", "Imagem"))] {
             let w = 150.0;
             let r = Rect::from_min_size(pos2(x, bar.top() + 4.0), vec2(w, bar.height() - 4.0));
-            let resp = ui.interact(r, ui.id().with(label), Sense::click());
+            let resp = ui.interact(r, ui.id().with(t as u8), Sense::click());
             let on = self.tab == t;
             let p = ui.painter();
             p.rect_filled(r, egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, if on { theme::BG } else if resp.hovered() { theme::HOVER } else { theme::WIDGET });
@@ -827,11 +851,15 @@ impl App {
         let busy = self.pick.is_some();
         let pipette = ui.put(
             pr,
-            egui::Button::new(RichText::new(if busy { "Pipette en cours…" } else { "Pipette écran" }).color(Color32::BLACK).strong())
+            egui::Button::new(RichText::new(if busy { tr!("Pipette en cours…", "Picking…", "Capturando…") } else { tr!("Pipette écran", "Screen eyedropper", "Conta-gotas de tela") }).color(Color32::BLACK).strong())
                 .fill(theme::ACCENT),
         );
         if pipette
-            .on_hover_text("Appuyez au début, relâchez à la fin : les couleurs sont prises le long du trait, sur n'importe quel écran ou logiciel.\nUn simple clic prend une couleur. L : changer de mode. Échap ou clic droit pour annuler.  (Ctrl+E)")
+            .on_hover_text(tr!(
+                "Appuyez au début, relâchez à la fin : les couleurs sont prises le long du trait, sur n'importe quel écran ou logiciel.\nUn simple clic prend une couleur. L : changer de mode. Échap ou clic droit pour annuler.  (Ctrl+E)",
+                "Press at the start, release at the end: colors are taken along the stroke, on any screen or app.\nA single click picks one color. L: switch mode. Esc or right-click to cancel.  (Ctrl+E)",
+                "Pressione no início, solte no fim: as cores são capturadas ao longo do traço, em qualquer tela ou aplicativo.\nUm clique simples captura uma cor. L: mudar de modo. Esc ou clique direito para cancelar.  (Ctrl+E)"
+            ))
             .clicked()
         {
             self.start_pick(ctx);
@@ -840,10 +868,12 @@ impl App {
         let mr = Rect::from_min_max(pos2(pr.left() - 150.0, pr.top()), pos2(pr.left() - 8.0, pr.bottom()));
         let mut mode_ui = ui.new_child(egui::UiBuilder::new().max_rect(mr).layout(egui::Layout::left_to_right(egui::Align::Center)));
         mode_ui.spacing_mut().item_spacing.x = 2.0;
-        if theme::toggle(&mut mode_ui, !self.lasso, "Ligne droite").on_hover_text("Le dégradé suit une ligne droite du début à la fin").clicked() {
+        if theme::toggle(&mut mode_ui, !self.lasso, tr!("Ligne droite", "Straight line", "Linha reta"))
+            .on_hover_text(tr!("Le dégradé suit une ligne droite du début à la fin", "The gradient follows a straight line from start to end", "O degradê segue uma linha reta do início ao fim")).clicked() {
             self.lasso = false;
         }
-        if theme::toggle(&mut mode_ui, self.lasso, "Lasso").on_hover_text("Le dégradé suit exactement le chemin de la souris").clicked() {
+        if theme::toggle(&mut mode_ui, self.lasso, tr!("Lasso", "Lasso", "Laço"))
+            .on_hover_text(tr!("Le dégradé suit exactement le chemin de la souris", "The gradient follows the exact mouse path", "O degradê segue exatamente o caminho do mouse")).clicked() {
             self.lasso = true;
         }
 
@@ -863,12 +893,12 @@ impl App {
             changed |= self.wheel.wheel_ui(ui, size);
             ui.add_space(20.0);
             ui.vertical(|ui| {
-                ui.label(RichText::new(format!("Harmonie : {}", self.wheel.rule.label())).strong().color(Color32::WHITE));
+                ui.label(RichText::new(tr!("Harmonie : {}", "Harmony: {}", "Harmonia: {}"; self.wheel.rule.label())).strong().color(Color32::WHITE));
                 ui.add_space(4.0);
                 changed |= self.wheel.rules_ui(ui);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label("Couleurs de la roue");
+                    ui.label(tr!("Couleurs de la roue", "Wheel colors", "Cores da roda"));
                     let mut k = self.wheel.pts.len();
                     if ui.add(egui::Slider::new(&mut k, 2..=12)).changed() {
                         self.wheel.set_count(k);
@@ -890,7 +920,7 @@ impl App {
                         let txt = if color::luma(c) > 0.6 { Color32::BLACK } else { Color32::WHITE };
                         p.text(r.center_bottom() - vec2(0.0, 6.0), Align2::CENTER_BOTTOM, hex(c), FontId::proportional(10.5), txt);
                         if i == 0 {
-                            p.text(r.center_top() + vec2(0.0, 6.0), Align2::CENTER_TOP, "base", FontId::proportional(10.0), txt);
+                            p.text(r.center_top() + vec2(0.0, 6.0), Align2::CENTER_TOP, tr!("base", "base", "base"), FontId::proportional(10.0), txt);
                         }
                         if i == self.wheel.sel {
                             p.rect_stroke(r, 3.0, Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Outside);
@@ -908,7 +938,7 @@ impl App {
                 let pt = self.wheel.pts[i];
                 let mut hsv = color::to_hsv(c);
                 egui::Grid::new("sel").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                    ui.label("Couleur");
+                    ui.label(tr!("Couleur", "Color", "Cor"));
                     ui.horizontal(|ui| {
                         if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
                             self.wheel.set_color(i, c);
@@ -923,13 +953,13 @@ impl App {
                         }
                     });
                     ui.end_row();
-                    ui.label("Teinte");
+                    ui.label(tr!("Teinte", "Hue", "Matiz"));
                     if ui.add(egui::Slider::new(&mut hsv[0], 0.0..=359.9).suffix("°")).changed() {
                         self.wheel.set_color(i, color::from_hsv(hsv[0], pt.s.max(0.001), pt.v));
                         changed = true;
                     }
                     ui.end_row();
-                    ui.label("Saturation");
+                    ui.label(tr!("Saturation", "Saturation", "Saturação"));
                     let mut s = pt.s;
                     if ui.add(egui::Slider::new(&mut s, 0.0..=1.0)).changed() {
                         self.wheel.pts[i].s = s;
@@ -937,7 +967,7 @@ impl App {
                         changed = true;
                     }
                     ui.end_row();
-                    ui.label("Luminosité");
+                    ui.label(tr!("Luminosité", "Brightness", "Brilho"));
                     let mut v = pt.v;
                     if ui.add(egui::Slider::new(&mut v, 0.0..=1.0)).changed() {
                         self.wheel.pts[i].v = v;
@@ -947,12 +977,14 @@ impl App {
                     ui.end_row();
                 });
                 ui.add_space(10.0);
-                if self.source != Source::Wheel && ui.button("Utiliser les couleurs de la roue").clicked() {
+                if self.source != Source::Wheel && ui.button(tr!("Utiliser les couleurs de la roue", "Use the wheel colors", "Usar as cores da roda")).clicked() {
                     changed = true;
                 }
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(tr!(
                         "La palette ({} couleurs) est un dégradé qui passe par les {} couleurs de la roue.",
+                        "The palette ({} colors) is a gradient through the {} wheel colors.",
+                        "A paleta ({} cores) é um degradê que passa pelas {} cores da roda.";
                         self.n, k
                     ))
                     .color(theme::TEXT_DIM)
@@ -982,9 +1014,9 @@ impl App {
                 ui.selectable_value(&mut self.cap_target, t, l);
             }
             ui.separator();
-            ui.label(RichText::new("Fenêtres (capturées même cachées)").color(theme::TEXT_DIM).small());
+            ui.label(RichText::new(tr!("Fenêtres (capturées même cachées)", "Windows (captured even when hidden)", "Janelas (capturadas mesmo ocultas)")).color(theme::TEXT_DIM).small());
             if wins.is_empty() {
-                ui.label(RichText::new("Aucune fenêtre trouvée").color(theme::TEXT_DIM));
+                ui.label(RichText::new(tr!("Aucune fenêtre trouvée", "No window found", "Nenhuma janela encontrada")).color(theme::TEXT_DIM));
             }
             for t in wins {
                 let l = t.label().to_string();
@@ -1003,39 +1035,47 @@ impl App {
                 .cloned()
                 .unwrap_or_default();
         }
-        r.response.on_hover_text("Source de la capture : tous les écrans, un seul écran, ou une application précise");
+        r.response.on_hover_text(tr!(
+            "Source de la capture : tous les écrans, un seul écran, ou une application précise",
+            "Capture source: all screens, a single screen, or a specific app",
+            "Origem da captura: todas as telas, uma única tela ou um aplicativo específico"
+        ));
     }
 
     fn image_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            if ui.button("Ouvrir une image…").clicked() {
+            if ui.button(tr!("Ouvrir une image…", "Open an image…", "Abrir uma imagem…")).clicked() {
                 self.open_image_dialog();
             }
             let busy = self.pick.is_some();
             if ui
-                .add_enabled(!busy, egui::Button::new("Capture d'écran"))
-                .on_hover_text("Capture la source choisie à droite et l'utilise comme image")
+                .add_enabled(!busy, egui::Button::new(tr!("Capture d'écran", "Screenshot", "Captura de tela")))
+                .on_hover_text(tr!("Capture la source choisie à droite et l'utilise comme image", "Captures the source chosen on the right and uses it as the image", "Captura a origem escolhida à direita e a usa como imagem"))
                 .clicked()
             {
                 self.start_capture(ctx);
             }
             self.capture_target_combo(ui);
             ui.separator();
-            ui.label("Extraction");
+            ui.label(tr!("Extraction", "Extraction", "Extração"));
             egui::ComboBox::from_id_salt("method").selected_text(self.method.label()).width(110.0).show_ui(ui, |ui| {
                 for m in Method::ALL {
                     ui.selectable_value(&mut self.method, m, m.label());
                 }
             });
-            ui.label("Tri");
+            ui.label(tr!("Tri", "Sort", "Ordem"));
             egui::ComboBox::from_id_salt("sort").selected_text(self.sort.label()).width(100.0).show_ui(ui, |ui| {
                 for s in Sort::ALL {
                     ui.selectable_value(&mut self.sort, s, s.label());
                 }
             });
             let auto = self.source == Source::ImageAuto;
-            if theme::toggle(ui, auto, "Extraction auto")
-                .on_hover_text("Extrait automatiquement les couleurs de l'image (refait quand le nombre de couleurs change)")
+            if theme::toggle(ui, auto, tr!("Extraction auto", "Auto extraction", "Extração automática"))
+                .on_hover_text(tr!(
+                    "Extrait automatiquement les couleurs de l'image (refait quand le nombre de couleurs change)",
+                    "Automatically extracts the image colors (redone when the color count changes)",
+                    "Extrai automaticamente as cores da imagem (refeito quando o número de cores muda)"
+                ))
                 .clicked()
                 && self.image.is_some()
             {
@@ -1045,26 +1085,30 @@ impl App {
                     im.path.clear();
                 }
             }
-            ui.checkbox(&mut self.show_markers, "Repères");
+            ui.checkbox(&mut self.show_markers, tr!("Repères", "Markers", "Marcadores"));
             if self.job.is_some() {
                 ui.spinner();
             }
             if let Some(im) = &mut self.image {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .add_enabled(im.zoom > 1.0, egui::Button::new("Ajuster"))
-                        .on_hover_text("Revenir à l'image entière (double-clic du milieu, ou touche 0)")
+                        .add_enabled(im.zoom > 1.0, egui::Button::new(tr!("Ajuster", "Fit", "Ajustar")))
+                        .on_hover_text(tr!("Revenir à l'image entière (double-clic du milieu, ou touche 0)", "Back to the whole image (middle double-click, or the 0 key)", "Voltar à imagem inteira (duplo clique do meio, ou tecla 0)"))
                         .clicked()
                     {
                         im.zoom = 1.0;
                     }
                     ui.label(RichText::new(format!("{:.0} %", im.scale * 100.0)).color(theme::TEXT_DIM).monospace())
-                        .on_hover_text("Taille d'affichage : 100 % = un pixel de l'image par pixel d'écran");
+                        .on_hover_text(tr!("Taille d'affichage : 100 % = un pixel de l'image par pixel d'écran", "Display size: 100 % = one image pixel per screen pixel", "Tamanho de exibição: 100 % = um pixel da imagem por pixel da tela"));
                 });
             }
         });
         ui.label(
-            RichText::new("Glissez sur l'image pour prendre un dégradé (ligne droite ou lasso, choix en haut à droite). Molette : zoom · clic droit ou du milieu glissé : déplacer. Vous pouvez aussi déposer une image ou un .xml sur la fenêtre.")
+            RichText::new(tr!(
+                "Glissez sur l'image pour prendre un dégradé (ligne droite ou lasso, choix en haut à droite). Molette : zoom · clic droit ou du milieu glissé : déplacer. Vous pouvez aussi déposer une image ou un .xml sur la fenêtre.",
+                "Drag on the image to take a gradient (straight line or lasso, choose at the top right). Wheel: zoom · right or middle drag: pan. You can also drop an image or an .xml on the window.",
+                "Arraste na imagem para capturar um degradê (linha reta ou laço, escolha no canto superior direito). Roda do mouse: zoom · arrastar com botão direito ou do meio: mover. Você também pode soltar uma imagem ou um .xml na janela."
+            ))
                 .color(theme::TEXT_DIM)
                 .small(),
         );
@@ -1075,7 +1119,7 @@ impl App {
             let resp = ui.allocate_rect(area, Sense::click());
             let p = ui.painter();
             p.rect_stroke(area.shrink(2.0), 4.0, Stroke::new(1.0_f32, theme::HOVER), egui::StrokeKind::Inside);
-            p.text(area.center(), Align2::CENTER_CENTER, "Déposez une image ici, ou cliquez pour en ouvrir une", FontId::proportional(15.0), theme::TEXT_DIM);
+            p.text(area.center(), Align2::CENTER_CENTER, tr!("Déposez une image ici, ou cliquez pour en ouvrir une", "Drop an image here, or click to open one", "Solte uma imagem aqui, ou clique para abrir uma"), FontId::proportional(15.0), theme::TEXT_DIM);
             if resp.clicked() {
                 self.open_image_dialog();
             }
@@ -1194,7 +1238,7 @@ impl App {
                 self.keys.push(c);
                 self.n = self.keys.len();
                 self.sel = Some(self.n - 1);
-                self.status = format!("Couleur ajoutée : {}", hex(c));
+                self.status = tr!("Couleur ajoutée : {}", "Color added: {}", "Cor adicionada: {}"; hex(c));
             }
         }
     }
@@ -1204,7 +1248,7 @@ impl App {
     fn palette_panel(&mut self, ui: &mut Ui) {
         let pal = self.palette();
         let sel_valid = self.sel.filter(|&i| i < pal.len());
-        theme::header(ui, "Palette", |ui| {
+        theme::header(ui, tr!("Palette", "Palette", "Paleta"), |ui| {
             ui.label(RichText::new(self.source.label()).color(theme::TEXT_DIM).small());
         });
 
@@ -1218,12 +1262,16 @@ impl App {
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(10))
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Nom");
+                    ui.label(tr!("Nom", "Name", "Nome"));
                     if ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(200.0)).changed() {
                         self.name_auto = false;
                     }
-                    if theme::toggle(ui, self.name_auto, "Autre nom")
-                        .on_hover_text("Tire un nouveau nom inspiré des couleurs.\nAllumé : le nom suit la palette tant que vous n'en tapez pas un vous-même.")
+                    if theme::toggle(ui, self.name_auto, tr!("Autre nom", "Another name", "Outro nome"))
+                        .on_hover_text(tr!(
+                            "Tire un nouveau nom inspiré des couleurs.\nAllumé : le nom suit la palette tant que vous n'en tapez pas un vous-même.",
+                            "Draws a new name inspired by the colors.\nOn: the name follows the palette until you type your own.",
+                            "Sorteia um novo nome inspirado nas cores.\nLigado: o nome acompanha a paleta até você digitar um."
+                        ))
                         .clicked()
                     {
                         self.name_auto = true;
@@ -1240,12 +1288,12 @@ impl App {
                             }
                         })
                         .response
-                        .on_hover_text("Langue des noms automatiques");
+                        .on_hover_text(tr!("Langue des noms automatiques", "Language of automatic names", "Idioma dos nomes automáticos"));
                     if self.name_lang != before {
                         self.name_auto = true;
                     }
                     ui.add_space(10.0);
-                    ui.label("Couleurs");
+                    ui.label(tr!("Couleurs", "Colors", "Cores"));
                     let mut n = self.n;
                     ui.add(egui::DragValue::new(&mut n).range(1..=MAX_COLORS).speed(0.3));
                     ui.add(egui::Slider::new(&mut n, 1..=MAX_COLORS).logarithmic(true).show_value(false));
@@ -1259,29 +1307,29 @@ impl App {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Interpolation");
+                    ui.label(tr!("Interpolation", "Interpolation", "Interpolação"));
                     egui::ComboBox::from_id_salt("space").selected_text(self.space.label()).width(140.0).show_ui(ui, |ui| {
                         for s in Space::ALL {
                             ui.selectable_value(&mut self.space, s, s.label());
                         }
                     });
-                    if theme::toggle(ui, !self.steps, "Dégradé").clicked() {
+                    if theme::toggle(ui, !self.steps, tr!("Dégradé", "Gradient", "Degradê")).clicked() {
                         self.steps = false;
                     }
-                    if theme::toggle(ui, self.steps, "Paliers").clicked() {
+                    if theme::toggle(ui, self.steps, tr!("Paliers", "Steps", "Degraus")).clicked() {
                         self.steps = true;
                     }
                     ui.separator();
-                    ui.label("Trier");
-                    if ui.button("Teinte").clicked() {
+                    ui.label(tr!("Trier", "Sort", "Ordenar"));
+                    if ui.button(tr!("Teinte", "Hue", "Matiz")).clicked() {
                         self.materialize();
                         extract::sort_hue(&mut self.keys, |c| *c);
                     }
-                    if ui.button("Luminosité").clicked() {
+                    if ui.button(tr!("Luminosité", "Brightness", "Brilho")).clicked() {
                         self.materialize();
                         self.keys.sort_by(|a, b| color::luma(*a).total_cmp(&color::luma(*b)));
                     }
-                    if ui.button("Inverser").clicked() {
+                    if ui.button(tr!("Inverser", "Reverse", "Inverter")).clicked() {
                         let src = self.source;
                         self.keys.reverse();
                         if src == Source::ImageAuto {
@@ -1289,12 +1337,12 @@ impl App {
                         }
                     }
                     ui.separator();
-                    if ui.button("Copier hex").on_hover_text("Copie les codes #RRGGBB, un par ligne").clicked() {
+                    if ui.button(tr!("Copier hex", "Copy hex", "Copiar hex")).on_hover_text(tr!("Copie les codes #RRGGBB, un par ligne", "Copies the #RRGGBB codes, one per line", "Copia os códigos #RRGGBB, um por linha")).clicked() {
                         let s: Vec<String> = pal.iter().map(|c| hex(*c)).collect();
                         ui.ctx().copy_text(s.join("\n"));
-                        self.status = format!("{} codes hex copiés.", pal.len());
+                        self.status = tr!("{} codes hex copiés.", "{} hex codes copied.", "{} códigos hex copiados."; pal.len());
                     }
-                    if ui.button("Coller hex…").clicked() {
+                    if ui.button(tr!("Coller hex…", "Paste hex…", "Colar hex…")).clicked() {
                         self.paste = Some(String::new());
                     }
                 });
@@ -1316,16 +1364,16 @@ impl App {
                 let row = Rect::from_min_max(pos2(grid.left(), grid.bottom() + 6.0), ui.max_rect().right_bottom());
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
                 let ui = &mut child;
-                if theme::accent_button(ui, "  Enregistrer dans Resolume  ").on_hover_text(self.target_path().display().to_string()).clicked() {
+                if theme::accent_button(ui, tr!("  Enregistrer dans Resolume  ", "  Save to Resolume  ", "  Salvar no Resolume  ")).on_hover_text(self.target_path().display().to_string()).clicked() {
                     self.save(false);
                 }
-                if ui.button("Exporter .xml…").clicked() {
+                if ui.button(tr!("Exporter .xml…", "Export .xml…", "Exportar .xml…")).clicked() {
                     self.export_dialog();
                 }
-                if ui.button("Exporter PNG…").clicked() {
+                if ui.button(tr!("Exporter PNG…", "Export PNG…", "Exportar PNG…")).clicked() {
                     self.png = Some(self.png_last);
                 }
-                ui.label(RichText::new(format!("Fichier : {}", self.target_path().display())).color(theme::TEXT_DIM).small());
+                ui.label(RichText::new(tr!("Fichier : {}", "File: {}", "Arquivo: {}"; self.target_path().display())).color(theme::TEXT_DIM).small());
             });
     }
 
@@ -1358,7 +1406,7 @@ impl App {
         if let Some(i) = resp.hover_pos().and_then(hit) {
             let r = cell_rect(i);
             p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
-            resp.clone().on_hover_text(format!("{}  ·  n° {}", hex(pal[i]), i + 1));
+            resp.clone().on_hover_text(tr!("{}  ·  n° {}", "{}  ·  #{}", "{}  ·  n.º {}"; hex(pal[i]), i + 1));
         }
         if resp.clicked() {
             self.sel = resp.interact_pointer_pos().and_then(hit);
@@ -1369,12 +1417,12 @@ impl App {
     }
 
     fn color_editor(&mut self, ui: &mut Ui, pal: &[Rgb], sel: Option<usize>) {
-        ui.label(RichText::new("COULEUR").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new(tr!("COULEUR", "COLOR", "COR")).small().color(theme::TEXT_DIM));
         let Some(i) = sel else {
             ui.add_space(6.0);
-            ui.label(RichText::new("Cliquez sur une couleur de la palette pour la modifier.").color(theme::TEXT_DIM));
+            ui.label(RichText::new(tr!("Cliquez sur une couleur de la palette pour la modifier.", "Click a palette color to edit it.", "Clique numa cor da paleta para editá-la.")).color(theme::TEXT_DIM));
             ui.add_space(10.0);
-            if ui.button("+ Ajouter une couleur").clicked() && self.n < MAX_COLORS {
+            if ui.button(tr!("+ Ajouter une couleur", "+ Add a color", "+ Adicionar uma cor")).clicked() && self.n < MAX_COLORS {
                 self.materialize();
                 let last = *self.keys.last().unwrap_or(&[255, 255, 255]);
                 self.keys.push(last);
@@ -1393,7 +1441,7 @@ impl App {
             newc = Some([c32v.r(), c32v.g(), c32v.b()]);
         }
         ui.horizontal(|ui| {
-            ui.label(format!("n° {}", i + 1));
+            ui.label(tr!("n° {}", "#{}", "n.º {}"; i + 1));
             if ui.add(egui::TextEdit::singleline(&mut self.hex_edit).desired_width(80.0)).changed() {
                 if let Some(c) = color::parse_hex(&self.hex_edit) {
                     newc = Some(c);
@@ -1408,23 +1456,23 @@ impl App {
             }
         }
         ui.horizontal(|ui| {
-            if ui.button("<").on_hover_text("Déplacer à gauche").clicked() && i > 0 {
+            if ui.button("<").on_hover_text(tr!("Déplacer à gauche", "Move left", "Mover para a esquerda")).clicked() && i > 0 {
                 self.materialize();
                 self.keys.swap(i, i - 1);
                 self.sel = Some(i - 1);
             }
-            if ui.button(">").on_hover_text("Déplacer à droite").clicked() && i + 1 < self.n {
+            if ui.button(">").on_hover_text(tr!("Déplacer à droite", "Move right", "Mover para a direita")).clicked() && i + 1 < self.n {
                 self.materialize();
                 self.keys.swap(i, i + 1);
                 self.sel = Some(i + 1);
             }
-            if ui.button("Dupliquer").clicked() && self.n < MAX_COLORS {
+            if ui.button(tr!("Dupliquer", "Duplicate", "Duplicar")).clicked() && self.n < MAX_COLORS {
                 self.materialize();
                 self.keys.insert(i + 1, self.keys[i]);
                 self.n = self.keys.len();
                 self.sel = Some(i + 1);
             }
-            if ui.button("Supprimer").clicked() {
+            if ui.button(tr!("Supprimer", "Delete", "Excluir")).clicked() {
                 self.delete_sel();
             }
         });
@@ -1435,13 +1483,13 @@ impl App {
         let Some(mut o) = self.png else { return };
         let pal = self.palette();
         let mut keep = true;
-        egui::Window::new("Exporter en PNG")
+        egui::Window::new(tr!("Exporter en PNG", "Export as PNG", "Exportar como PNG")).id(egui::Id::new("png_win"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 egui::Grid::new("png").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                    ui.label("Format");
+                    ui.label(tr!("Format", "Format", "Formato"));
                     egui::ComboBox::from_id_salt("pngkind").selected_text(o.kind.label()).width(220.0).show_ui(ui, |ui| {
                         for k in Kind::ALL {
                             ui.selectable_value(&mut o.kind, k, k.label());
@@ -1450,30 +1498,30 @@ impl App {
                     ui.end_row();
                     match o.kind {
                         Kind::Swatches => {
-                            ui.label("Taille d'une case");
+                            ui.label(tr!("Taille d'une case", "Swatch size", "Tamanho de uma amostra"));
                             ui.add(egui::DragValue::new(&mut o.cell).range(1..=512).suffix(" px"));
                             ui.end_row();
-                            ui.label("Colonnes");
+                            ui.label(tr!("Colonnes", "Columns", "Colunas"));
                             ui.add(egui::DragValue::new(&mut o.cols).range(1..=256));
                             ui.end_row();
                         }
                         Kind::Strip => {
-                            ui.label("Hauteur");
+                            ui.label(tr!("Hauteur", "Height", "Altura"));
                             ui.add(egui::DragValue::new(&mut o.height).range(1..=4096).suffix(" px"));
                             ui.end_row();
                         }
                         Kind::Gradient => {
-                            ui.label("Largeur");
+                            ui.label(tr!("Largeur", "Width", "Largura"));
                             ui.add(egui::DragValue::new(&mut o.width).range(2..=16384).suffix(" px"));
                             ui.end_row();
-                            ui.label("Hauteur");
+                            ui.label(tr!("Hauteur", "Height", "Altura"));
                             ui.add(egui::DragValue::new(&mut o.height).range(1..=4096).suffix(" px"));
                             ui.end_row();
                         }
                     }
                 });
                 let (w, h) = o.size(pal.len());
-                ui.label(RichText::new(format!("Image : {w} × {h} px, {} couleurs", pal.len())).color(theme::TEXT_DIM));
+                ui.label(RichText::new(tr!("Image : {} × {} px, {} couleurs", "Image: {} × {} px, {} colors", "Imagem: {} × {} px, {} cores"; w, h, pal.len())).color(theme::TEXT_DIM));
                 // Aperçu à l'échelle.
                 let k = (380.0 / w as f32).min(160.0 / h as f32);
                 let (r, _) = ui.allocate_exact_size(vec2((w as f32 * k).max(2.0), (h as f32 * k).max(2.0)), Sense::hover());
@@ -1491,19 +1539,19 @@ impl App {
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if theme::accent_button(ui, "Enregistrer le PNG…").clicked() {
+                    if theme::accent_button(ui, tr!("Enregistrer le PNG…", "Save the PNG…", "Salvar o PNG…")).clicked() {
                         let name = resolume::file_name(&self.name).trim_end_matches(".xml").to_string() + ".png";
-                        if let Some(p) = rfd::FileDialog::new().set_file_name(name).add_filter("Image PNG", &["png"]).save_file() {
+                        if let Some(p) = rfd::FileDialog::new().set_file_name(name).add_filter(tr!("Image PNG", "PNG image", "Imagem PNG"), &["png"]).save_file() {
                             match pngexport::render(&pal, &o, self.space).save(&p) {
                                 Ok(()) => {
-                                    self.status = format!("PNG exporté : {}", p.display());
+                                    self.status = tr!("PNG exporté : {}", "PNG exported: {}", "PNG exportado: {}"; p.display());
                                     keep = false;
                                 }
-                                Err(e) => self.status = format!("Échec de l'export PNG : {e}"),
+                                Err(e) => self.status = tr!("Échec de l'export PNG : {}", "PNG export failed: {}", "Falha na exportação do PNG: {}"; e),
                             }
                         }
                     }
-                    if ui.button("Annuler").clicked() {
+                    if ui.button(tr!("Annuler", "Cancel", "Cancelar")).clicked() {
                         keep = false;
                     }
                 });
@@ -1516,19 +1564,19 @@ impl App {
         self.png_dialog(ctx);
         if let Some(path) = self.overwrite.clone() {
             let mut close = false;
-            egui::Window::new("Remplacer la palette ?")
+            egui::Window::new(tr!("Remplacer la palette ?", "Replace the palette?", "Substituir a paleta?")).id(egui::Id::new("overwrite_win"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label(format!("« {} » existe déjà.", path.file_name().unwrap_or_default().to_string_lossy()));
+                    ui.label(tr!("« {} » existe déjà.", "\"{}\" already exists.", "\"{}\" já existe."; path.file_name().unwrap_or_default().to_string_lossy()));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if theme::accent_button(ui, "Remplacer").clicked() {
+                        if theme::accent_button(ui, tr!("Remplacer", "Replace", "Substituir")).clicked() {
                             self.save(true);
                             close = true;
                         }
-                        if ui.button("Annuler").clicked() {
+                        if ui.button(tr!("Annuler", "Cancel", "Cancelar")).clicked() {
                             close = true;
                         }
                     });
@@ -1539,23 +1587,23 @@ impl App {
         }
         if let Some(mut text) = self.paste.take() {
             let mut keep = true;
-            egui::Window::new("Coller des codes hex")
+            egui::Window::new(tr!("Coller des codes hex", "Paste hex codes", "Colar códigos hex")).id(egui::Id::new("paste_win"))
                 .collapsible(false)
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label("Un code par ligne ou séparés par des espaces : #FF0000, 0x00ff00ff, 0000FF…");
+                    ui.label(tr!("Un code par ligne ou séparés par des espaces : #FF0000, 0x00ff00ff, 0000FF…", "One code per line or separated by spaces: #FF0000, 0x00ff00ff, 0000FF…", "Um código por linha ou separados por espaços: #FF0000, 0x00ff00ff, 0000FF…"));
                     ui.add(egui::TextEdit::multiline(&mut text).desired_rows(10).desired_width(380.0));
                     let cols = color::parse_hex_list(&text);
                     let (r, _) = ui.allocate_exact_size(vec2(380.0, 18.0), Sense::hover());
                     paint_strip(ui.painter(), r, &cols, false);
                     ui.horizontal(|ui| {
-                        if theme::accent_button(ui, &format!("Importer {} couleurs", cols.len().min(MAX_COLORS))).clicked() && !cols.is_empty() {
+                        if theme::accent_button(ui, &tr!("Importer {} couleurs", "Import {} colors", "Importar {} cores"; cols.len().min(MAX_COLORS))).clicked() && !cols.is_empty() {
                             let k = cols.len().min(MAX_COLORS);
                             self.set_keys(cols[..k].to_vec(), Source::Manual);
                             self.n = k;
                             keep = false;
                         }
-                        if ui.button("Annuler").clicked() {
+                        if ui.button(tr!("Annuler", "Cancel", "Cancelar")).clicked() {
                             keep = false;
                         }
                     });

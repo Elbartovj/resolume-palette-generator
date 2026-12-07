@@ -102,9 +102,9 @@ impl Space {
     pub const ALL: [Space; 3] = [Space::Oklab, Space::Rgb, Space::Hsv];
     pub fn label(self) -> &'static str {
         match self {
-            Space::Oklab => "OKLab (perceptuel)",
-            Space::Rgb => "RVB",
-            Space::Hsv => "TSV (teinte)",
+            Space::Oklab => tr!("OKLab (perceptuel)", "OKLab (perceptual)", "OKLab (perceptual)"),
+            Space::Rgb => tr!("RVB", "RGB", "RGB"),
+            Space::Hsv => tr!("TSV (teinte)", "HSV (hue)", "HSV (matiz)"),
         }
     }
 }

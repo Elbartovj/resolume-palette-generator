@@ -11,6 +11,10 @@ où Resolume propose une palette de couleurs.
 
 ## Fonctions
 
+- **Interface en français, anglais ou portugais** (menu Langue). Au premier lancement,
+  c'est la langue de Windows qui est utilisée (anglais par défaut), puis le choix est
+  mémorisé. Les noms automatiques de palette restent en français, en anglais ou mélangés.
+
 - **Roue chromatique**, façon Adobe Color : roue RYB, 10 harmonies (analogue,
   monochrome, triade, complémentaire, complémentaire divisée, double complémentaire divisée,
   carré, composée, nuances, personnalisé), de 2 à 12 couleurs sur la roue, réglages

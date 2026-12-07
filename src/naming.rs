@@ -17,9 +17,9 @@ impl Lang {
     pub const ALL: [Lang; 3] = [Lang::Mix, Lang::Fr, Lang::En];
     pub fn label(self) -> &'static str {
         match self {
-            Lang::Fr => "Français",
-            Lang::En => "Anglais",
-            Lang::Mix => "Mélangé",
+            Lang::Fr => tr!("Français", "French", "Francês"),
+            Lang::En => tr!("Anglais", "English", "Inglês"),
+            Lang::Mix => tr!("Mélangé", "Mixed", "Misto"),
         }
     }
 }

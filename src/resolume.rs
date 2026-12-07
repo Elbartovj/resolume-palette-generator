@@ -144,7 +144,7 @@ pub fn file_name(name: &str) -> String {
         .collect();
     s = s.trim().trim_end_matches('.').to_string();
     if s.is_empty() {
-        s = "Sans titre".into();
+        s = tr!("Sans titre", "Untitled", "Sem título").into();
     }
     format!("{s}.xml")
 }

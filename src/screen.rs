@@ -45,7 +45,7 @@ pub enum Target {
 impl Target {
     pub fn label(&self) -> &str {
         match self {
-            Target::All => "Tous les écrans",
+            Target::All => tr!("Tous les écrans", "All screens", "Todas as telas"),
             Target::Monitor { label, .. } | Target::Window { label, .. } => label,
         }
     }
@@ -255,8 +255,9 @@ mod imp {
                     .enumerate()
                     .map(|(i, m)| {
                         let (w, h) = (m.rect.right - m.rect.left, m.rect.bottom - m.rect.top);
-                        let main = if m.primary { "  (principal)" } else { "" };
-                        Target::Monitor { label: format!("Écran {} · {w}×{h}{main}", i + 1), device: m.device }
+                        let main = if m.primary { tr!("  (principal)", "  (main)", "  (principal)") } else { "" };
+                        let label = tr!("Écran {} · {}×{}{}", "Screen {} · {}×{}{}", "Tela {} · {}×{}{}"; i + 1, w, h, main);
+                        Target::Monitor { label, device: m.device }
                     })
                     .collect()
             })
@@ -331,7 +332,7 @@ mod imp {
                         label += &format!("  ·  {exe}");
                     }
                     if IsIconic(h) != 0 {
-                        label += "  (réduite)";
+                        label += tr!("  (réduite)", "  (minimized)", "  (minimizada)");
                     }
                     out.push(Target::Window { hwnd: h as isize, label });
                 }
@@ -777,14 +778,32 @@ mod imp {
             }
             frame(dc, lx, gy, L, 22, 0x707070);
             SetTextColor(dc, 0x9A9A9A);
-            text(dc, lx, gy + 28, if ov.lasso { "Lasso  (L : ligne droite)" } else { "Ligne droite  (L : lasso)" });
+            text(
+                dc,
+                lx,
+                gy + 28,
+                if ov.lasso {
+                    tr!("Lasso  (L : ligne droite)", "Lasso  (L: straight line)", "Laço  (L: linha reta)")
+                } else {
+                    tr!("Ligne droite  (L : lasso)", "Straight line  (L: lasso)", "Linha reta  (L: laço)")
+                },
+            );
         } else {
             SetTextColor(dc, TEAL);
-            text(dc, lx, gy, if ov.lasso { "Mode : lasso" } else { "Mode : ligne droite" });
+            text(
+                dc,
+                lx,
+                gy,
+                if ov.lasso {
+                    tr!("Mode : lasso", "Mode: lasso", "Modo: laço")
+                } else {
+                    tr!("Mode : ligne droite", "Mode: straight line", "Modo: linha reta")
+                },
+            );
             SetTextColor(dc, 0x9A9A9A);
-            text(dc, lx, gy + 15, "Glisser : dégradé  ·  L : mode");
-            text(dc, lx, gy + 30, "Clic : une couleur");
-            text(dc, lx, gy + 45, "Échap / clic droit : annuler");
+            text(dc, lx, gy + 15, tr!("Glisser : dégradé  ·  L : mode", "Drag: gradient  ·  L: mode", "Arrastar: degradê  ·  L: modo"));
+            text(dc, lx, gy + 30, tr!("Clic : une couleur", "Click: one color", "Clique: uma cor"));
+            text(dc, lx, gy + 45, tr!("Échap / clic droit : annuler", "Esc / right-click: cancel", "Esc / clique direito: cancelar"));
         }
     }
 }

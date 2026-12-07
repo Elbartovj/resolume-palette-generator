@@ -16,9 +16,9 @@ impl Kind {
     pub const ALL: [Kind; 3] = [Kind::Swatches, Kind::Strip, Kind::Gradient];
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Swatches => "Nuancier (cases)",
-            Kind::Strip => "Bande 1 px par couleur (LUT)",
-            Kind::Gradient => "Dégradé lissé",
+            Kind::Swatches => tr!("Nuancier (cases)", "Swatches (squares)", "Amostras (quadrados)"),
+            Kind::Strip => tr!("Bande 1 px par couleur (LUT)", "Strip, 1 px per color (LUT)", "Faixa de 1 px por cor (LUT)"),
+            Kind::Gradient => tr!("Dégradé lissé", "Smooth gradient", "Degradê suave"),
         }
     }
 }

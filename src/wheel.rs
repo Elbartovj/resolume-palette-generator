@@ -34,16 +34,16 @@ impl Rule {
 
     pub fn label(self) -> &'static str {
         match self {
-            Rule::Analogous => "Analogue",
-            Rule::Mono => "Monochrome",
-            Rule::Triad => "Triade",
-            Rule::Complementary => "Complémentaire",
-            Rule::SplitComp => "Complémentaire divisée",
-            Rule::DoubleSplit => "Double complémentaire divisée",
-            Rule::Square => "Carré",
-            Rule::Compound => "Composée",
-            Rule::Shades => "Nuances",
-            Rule::Custom => "Personnalisé",
+            Rule::Analogous => tr!("Analogue", "Analogous", "Análoga"),
+            Rule::Mono => tr!("Monochrome", "Monochromatic", "Monocromática"),
+            Rule::Triad => tr!("Triade", "Triad", "Tríade"),
+            Rule::Complementary => tr!("Complémentaire", "Complementary", "Complementar"),
+            Rule::SplitComp => tr!("Complémentaire divisée", "Split complementary", "Complementar dividida"),
+            Rule::DoubleSplit => tr!("Double complémentaire divisée", "Double split complementary", "Complementar dupla dividida"),
+            Rule::Square => tr!("Carré", "Square", "Quadrado"),
+            Rule::Compound => tr!("Composée", "Compound", "Composta"),
+            Rule::Shades => tr!("Nuances", "Shades", "Tons"),
+            Rule::Custom => tr!("Personnalisé", "Custom", "Personalizada"),
         }
     }
 
@@ -342,7 +342,7 @@ impl Wheel {
         });
         if self.rule.uses_spread() {
             ui.horizontal(|ui| {
-                ui.label("Écart");
+                ui.label(tr!("Écart", "Spread", "Abertura"));
                 if ui.add(egui::Slider::new(&mut self.spread, 5.0..=90.0).suffix("°")).changed() {
                     self.apply(false);
                     changed = true;

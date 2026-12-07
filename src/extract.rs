@@ -88,8 +88,8 @@ impl Method {
     pub const ALL: [Method; 2] = [Method::Dominant, Method::Varied];
     pub fn label(self) -> &'static str {
         match self {
-            Method::Dominant => "Dominantes",
-            Method::Varied => "Variées",
+            Method::Dominant => tr!("Dominantes", "Dominant", "Dominantes"),
+            Method::Varied => tr!("Variées", "Varied", "Variadas"),
         }
     }
 }
@@ -105,9 +105,9 @@ impl Sort {
     pub const ALL: [Sort; 3] = [Sort::Luminance, Sort::Hue, Sort::Frequency];
     pub fn label(self) -> &'static str {
         match self {
-            Sort::Frequency => "Fréquence",
-            Sort::Luminance => "Luminosité",
-            Sort::Hue => "Teinte",
+            Sort::Frequency => tr!("Fréquence", "Frequency", "Frequência"),
+            Sort::Luminance => tr!("Luminosité", "Brightness", "Brilho"),
+            Sort::Hue => tr!("Teinte", "Hue", "Matiz"),
         }
     }
 }
