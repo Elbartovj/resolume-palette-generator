@@ -44,6 +44,13 @@ click “More info”, then “Run anyway”.
 - **Palette**: 1 to 256 colors. OKLab / RGB / HSV interpolation, as a gradient or in steps.
   Each color can be edited, moved (drag and drop), duplicated or deleted, and the palette
   sorted. Copy and paste hex codes too: Ctrl+V pastes a list of #RRGGBB.
+- **Alpha per color**: each color has its own opacity (slider 0–255, quick 0/25/50/75/100 %
+  buttons, “Apply this alpha to all”). It is saved in the Resolume palette, interpolated
+  like the colors, shown over a checkerboard, and kept in PNG exports. Hex codes accept
+  #RRGGBBAA.
+- **Update check**: at startup the app asks GitHub for the latest release and shows a banner
+  when a newer version exists (Download, What's new, Skip this version). Help menu: check
+  now, turn the startup check off. Only a request to the GitHub API, nothing else is sent.
 - **Library**: your existing Resolume palettes, to reload and edit.
 - **Automatic name** inspired by the colors (dominant hues and mood), in English, French
   or mixed: “Acid Confetti”, “Lagon électrique”, “Les Nuits de Cobalt”, “Braise 808”…
@@ -52,7 +59,7 @@ click “More info”, then “Run anyway”.
 ## Resolume format
 
 Each color is a `<Choice name="0xRRGGBBAA 2" value="N"/>`, where `N` is the same integer read
-backwards: `0xAABBGGRR` in decimal. See `src/resolume.rs`.
+backwards: `0xAABBGGRR` in decimal. `AA` is the color's alpha. See `src/resolume.rs`.
 
 ## Build
 
@@ -112,6 +119,14 @@ cliquez sur « Informations complémentaires » puis « Exécuter quand même »
   paliers. On peut modifier, déplacer (glisser-déposer), dupliquer ou supprimer chaque
   couleur, et trier. Copier et coller des codes hex fonctionne aussi : Ctrl+V colle une
   liste de #RRGGBB.
+- **Alpha par couleur** : chaque couleur a sa propre opacité (curseur 0–255, boutons rapides
+  0/25/50/75/100 %, « Appliquer cet alpha à toutes »). Elle est enregistrée dans la palette
+  Resolume, interpolée comme les couleurs, affichée sur un damier et conservée dans les
+  exports PNG. Les codes hex acceptent #RRGGBBAA.
+- **Mises à jour** : au démarrage, l'appli demande à GitHub la dernière release et affiche un
+  bandeau si une version plus récente existe (Télécharger, Nouveautés, Ignorer cette version).
+  Menu Aide : vérifier maintenant, désactiver la vérification au démarrage. Seule une requête
+  à l'API GitHub est faite, rien d'autre n'est envoyé.
 - **Bibliothèque** : les palettes Resolume existantes, à recharger et modifier.
 - **Nom automatique** inspiré des couleurs (teintes dominantes et humeur), en français,
   en anglais ou mélangé : « Lagon électrique », « Les Nuits de Cobalt », « Acid Confetti »,
@@ -120,7 +135,7 @@ cliquez sur « Informations complémentaires » puis « Exécuter quand même »
 ### Format Resolume
 
 Chaque couleur est un `<Choice name="0xRRGGBBAA 2" value="N"/>`, où `N` est le même entier lu
-à l'envers : `0xAABBGGRR` en décimal. Voir `src/resolume.rs`.
+à l'envers : `0xAABBGGRR` en décimal. `AA` est l'alpha de la couleur. Voir `src/resolume.rs`.
 
 ### Compiler
 

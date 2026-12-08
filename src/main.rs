@@ -10,9 +10,10 @@ mod extract;
 mod resolume;
 mod screen;
 mod theme;
+mod update;
 mod wheel;
 
-use color::{hex, Rgb, Space};
+use color::{hex, hex_a, opaque, rgb, Rgb, Rgba, Space};
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, TextureHandle, Ui};
 use extract::{Extracted, Img, Method, Sort};
 use resolume::PaletteFile;
@@ -91,7 +92,8 @@ struct App {
     n: usize,
     space: Space,
     steps: bool,
-    keys: Vec<Rgb>,
+    /// Couleurs clés avec leur opacité (l'alpha suit la couleur quand on la déplace ou la trie).
+    keys: Vec<Rgba>,
     source: Source,
     name: String,
 
@@ -135,6 +137,13 @@ struct App {
     /// Fenêtre d'export PNG ouverte.
     png: Option<pngexport::Opts>,
     png_last: pngexport::Opts,
+
+    /// Mises à jour : préférences, vérification en cours (vrai = demandée à la main),
+    /// nouvelle version trouvée (bandeau affiché tant qu'elle est là).
+    upd_prefs: update::Prefs,
+    upd_job: Option<(Receiver<update::Outcome>, bool)>,
+    upd_found: Option<update::Release>,
+    upd_notes: bool,
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -150,7 +159,7 @@ impl App {
             .filter(|p| p.is_dir())
             .unwrap_or_else(resolume::default_dir);
         let wheel = wheel::Wheel::default();
-        let keys = wheel.colors();
+        let keys = wheel.colors().into_iter().map(opaque).collect();
         let mut app = App {
             n: 5,
             space: Space::Oklab,
@@ -191,7 +200,14 @@ impl App {
             name_lang: if i18n::lang() == i18n::Ui::Fr { naming::Lang::Mix } else { naming::Lang::En },
             png: None,
             png_last: pngexport::Opts::default(),
+            upd_prefs: update::Prefs::load(),
+            upd_job: None,
+            upd_found: None,
+            upd_notes: false,
         };
+        if app.upd_prefs.auto {
+            app.check_updates(&cc.egui_ctx, false);
+        }
         app.refresh_lib();
         CTX.with(|c| *c.borrow_mut() = Some(cc.egui_ctx.clone()));
         // « Ouvrir avec » : une image ou une palette .xml passée en argument.
@@ -206,17 +222,32 @@ impl App {
     }
 
     fn palette(&self) -> Vec<Rgb> {
-        color::resample(&self.keys, self.n, self.space, self.steps)
+        let k: Vec<Rgb> = self.keys.iter().map(|&c| rgb(c)).collect();
+        color::resample(&k, self.n, self.space, self.steps)
+    }
+
+    /// Opacité de chaque couleur de la palette (interpolée comme les couleurs).
+    fn palette_alpha(&self) -> Vec<u8> {
+        let a: Vec<u8> = self.keys.iter().map(|c| c[3]).collect();
+        color::resample_alpha(&a, self.n, self.steps)
+    }
+
+    fn palette_rgba(&self) -> Vec<Rgba> {
+        self.palette().into_iter().zip(self.palette_alpha()).map(|(c, a)| [c[0], c[1], c[2], a]).collect()
     }
 
     /// Fige la palette affichée en couleurs modifiables une à une.
     fn materialize(&mut self) {
-        let p = self.palette();
-        self.keys = p;
+        self.keys = self.palette_rgba();
         self.source = Source::Manual;
     }
 
+    /// Nouvelles couleurs clés, opaques.
     fn set_keys(&mut self, keys: Vec<Rgb>, src: Source) {
+        self.set_keys_rgba(keys.into_iter().map(opaque).collect(), src);
+    }
+
+    fn set_keys_rgba(&mut self, keys: Vec<Rgba>, src: Source) {
         if !keys.is_empty() {
             self.keys = keys;
             self.source = src;
@@ -228,7 +259,7 @@ impl App {
     }
 
     fn load_file(&mut self, f: &PaletteFile) {
-        self.keys = f.colors.clone();
+        self.keys = f.rgba();
         self.n = f.colors.len().clamp(1, MAX_COLORS);
         self.name = f.name.clone();
         self.name_auto = false;
@@ -384,7 +415,7 @@ impl App {
                 } else {
                     self.materialize();
                     if self.keys.len() < MAX_COLORS {
-                        self.keys.push(c);
+                        self.keys.push(opaque(c));
                         self.n = self.keys.len();
                         self.sel = Some(self.n - 1);
                     }
@@ -427,6 +458,111 @@ impl App {
         }
     }
 
+    // ---------------------------------------------------------------- mises à jour
+
+    /// Lance la vérification en arrière-plan (`manual` : demandée par l'utilisateur).
+    fn check_updates(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.upd_job.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::check());
+            c.request_repaint();
+        });
+        self.upd_job = Some((rx, manual));
+        if manual {
+            self.status = tr!("Recherche de mises à jour…", "Checking for updates…", "Procurando atualizações…").into();
+        }
+    }
+
+    fn drive_update(&mut self) {
+        let Some((rx, manual)) = &self.upd_job else { return };
+        let manual = *manual;
+        let Ok(res) = rx.try_recv() else { return };
+        self.upd_job = None;
+        match res {
+            Ok(Some(r)) => {
+                // Une version ignorée ne revient pas au démarrage, mais oui si on demande.
+                if manual || r.version != self.upd_prefs.ignored {
+                    self.status = tr!("Version {} disponible.", "Version {} available.", "Versão {} disponível."; r.version);
+                    self.upd_notes = false;
+                    self.upd_found = Some(r);
+                }
+            }
+            Ok(None) if manual => {
+                self.status = tr!(
+                    "Vous avez la dernière version ({}).",
+                    "You have the latest version ({}).",
+                    "Você tem a versão mais recente ({})."; update::current()
+                )
+            }
+            Err(e) if manual => {
+                self.status = tr!(
+                    "Impossible de vérifier les mises à jour : {}",
+                    "Could not check for updates: {}",
+                    "Não foi possível verificar as atualizações: {}"; e
+                )
+            }
+            _ => {}
+        }
+    }
+
+    /// Bandeau « nouvelle version disponible ».
+    fn update_banner(&mut self, ui: &mut Ui) {
+        let Some(r) = self.upd_found.clone() else { return };
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("⬆").color(theme::ACCENT).strong());
+            ui.label(
+                RichText::new(tr!(
+                    "Nouvelle version {} disponible (vous avez la {}).",
+                    "New version {} available (you have {}).",
+                    "Nova versão {} disponível (você tem a {})."; r.version, update::current()
+                ))
+                .strong(),
+            );
+            if theme::accent_button(ui, tr!("Télécharger", "Download", "Baixar"))
+                .on_hover_text(&r.url)
+                .clicked()
+            {
+                update::open_url(&r.url);
+            }
+            if !r.notes.trim().is_empty()
+                && ui.selectable_label(self.upd_notes, tr!("Nouveautés", "What's new", "Novidades")).clicked()
+            {
+                self.upd_notes = !self.upd_notes;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("✕").on_hover_text(tr!("Plus tard (rappel au prochain lancement)", "Later (reminder at next launch)", "Mais tarde (lembrete no próximo início)")).clicked() {
+                    close = true;
+                }
+                if ui
+                    .button(tr!("Ignorer cette version", "Skip this version", "Ignorar esta versão"))
+                    .on_hover_text(tr!(
+                        "Ne plus prévenir pour cette version (la suivante sera signalée)",
+                        "Don't remind me about this version (the next one will be shown)",
+                        "Não avisar mais sobre esta versão (a próxima será mostrada)"
+                    ))
+                    .clicked()
+                {
+                    self.upd_prefs.ignored = r.version.clone();
+                    self.upd_prefs.save();
+                    close = true;
+                }
+            });
+        });
+        if self.upd_notes {
+            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                ui.label(RichText::new(r.notes.trim()).color(theme::TEXT));
+            });
+        }
+        if close {
+            self.upd_found = None;
+        }
+    }
+
     // ---------------------------------------------------------------- enregistrement
 
     fn target_path(&self) -> PathBuf {
@@ -440,7 +576,7 @@ impl App {
             return;
         }
         let name = if self.name.trim().is_empty() { tr!("Sans titre", "Untitled", "Sem título").to_string() } else { self.name.trim().to_string() };
-        match resolume::write(&path, &name, &self.palette()) {
+        match resolume::write(&path, &name, &self.palette_rgba()) {
             Ok(()) => {
                 self.status = tr!("Enregistrée : {}", "Saved: {}", "Salva: {}"; path.display());
                 self.refresh_lib();
@@ -456,7 +592,7 @@ impl App {
             .add_filter(tr!("Palette Resolume", "Resolume palette", "Paleta do Resolume"), &["xml"])
             .save_file()
         {
-            match resolume::write(&p, self.name.trim(), &self.palette()) {
+            match resolume::write(&p, self.name.trim(), &self.palette_rgba()) {
                 Ok(()) => self.status = tr!("Exportée : {}", "Exported: {}", "Exportada: {}"; p.display()),
                 Err(e) => self.status = tr!("Échec de l'export : {}", "Export failed: {}", "Falha na exportação: {}"; e),
             }
@@ -485,18 +621,40 @@ fn c32(c: Rgb) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-/// Bande de couleurs : dégradé lissé ou cases franches.
-fn paint_strip(p: &egui::Painter, rect: Rect, cols: &[Rgb], smooth: bool) {
+fn c32a(c: Rgb, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a)
+}
+
+/// Damier gris sous une couleur transparente.
+fn paint_checker(p: &egui::Painter, rect: Rect, sq: f32) {
+    let sq = sq.max(2.0);
+    p.rect_filled(rect, 0.0, Color32::from_gray(150));
+    let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
+    let (nx, ny) = ((rect.width() / sq).ceil() as usize, (rect.height() / sq).ceil() as usize);
+    for y in 0..ny {
+        for x in (y % 2..nx).step_by(2) {
+            let q = rect.min + vec2(x as f32 * sq, y as f32 * sq);
+            p.rect_filled(Rect::from_min_size(q, vec2(sq, sq)), 0.0, Color32::from_gray(95));
+        }
+    }
+}
+
+/// Bande de couleurs : dégradé lissé ou cases franches. `alphas` vide = opaque.
+fn paint_strip(p: &egui::Painter, rect: Rect, cols: &[Rgb], alphas: &[u8], smooth: bool) {
     if cols.is_empty() {
         return;
+    }
+    let al = |i: usize| alphas.get(i).copied().unwrap_or(255);
+    if alphas.iter().any(|&a| a < 255) {
+        paint_checker(p, rect, (rect.height() / 2.0).clamp(3.0, 8.0));
     }
     let n = cols.len();
     if smooth && n > 1 {
         let mut m = egui::Mesh::default();
         for (i, c) in cols.iter().enumerate() {
             let x = rect.left() + rect.width() * i as f32 / (n - 1) as f32;
-            m.colored_vertex(pos2(x, rect.top()), c32(*c));
-            m.colored_vertex(pos2(x, rect.bottom()), c32(*c));
+            m.colored_vertex(pos2(x, rect.top()), c32a(*c, al(i)));
+            m.colored_vertex(pos2(x, rect.bottom()), c32a(*c, al(i)));
             if i > 0 {
                 let k = (i * 2) as u32;
                 m.add_triangle(k - 2, k - 1, k);
@@ -508,7 +666,9 @@ fn paint_strip(p: &egui::Painter, rect: Rect, cols: &[Rgb], smooth: bool) {
         let w = rect.width() / n as f32;
         for (i, c) in cols.iter().enumerate() {
             let x0 = rect.left() + w * i as f32;
-            p.rect_filled(Rect::from_min_max(pos2(x0, rect.top()), pos2(x0 + w + 0.6, rect.bottom())), 0.0, c32(*c));
+            // Pas de recouvrement entre cases transparentes (il doublerait l'opacité).
+            let pad = if al(i) == 255 { 0.6 } else { 0.0 };
+            p.rect_filled(Rect::from_min_max(pos2(x0, rect.top()), pos2(x0 + w + pad, rect.bottom())), 0.0, c32a(*c, al(i)));
         }
     }
 }
@@ -561,6 +721,7 @@ impl eframe::App for App {
         }
         self.drive_pick();
         self.drive_extraction(ctx);
+        self.drive_update();
         // Nom automatique : refait seulement quand l'humeur de la palette change.
         if self.name_auto {
             let pal = self.palette();
@@ -573,6 +734,11 @@ impl eframe::App for App {
         self.handle_input(ctx);
 
         egui::TopBottomPanel::top("menu").exact_height(26.0).show(ctx, |ui| self.menu(ui, ctx));
+        if self.upd_found.is_some() {
+            egui::TopBottomPanel::top("maj")
+                .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(10, 6)).stroke(Stroke::new(1.0_f32, theme::ACCENT)))
+                .show(ctx, |ui| self.update_banner(ui));
+        }
         egui::TopBottomPanel::bottom("status")
             .exact_height(22.0)
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(8, 3)))
@@ -635,7 +801,7 @@ impl App {
                     let cols = color::parse_hex_list(&t);
                     if !cols.is_empty() {
                         let k = cols.len().min(MAX_COLORS);
-                        self.set_keys(cols[..k].to_vec(), Source::Manual);
+                        self.set_keys_rgba(cols[..k].to_vec(), Source::Manual);
                         self.n = k;
                         self.status = tr!("{} couleurs collées.", "{} colors pasted.", "{} cores coladas."; k);
                     }
@@ -670,7 +836,7 @@ impl App {
             ui.menu_button(tr!("Fichier", "File", "Arquivo"), |ui| {
                 if ui.button(tr!("Nouvelle palette", "New palette", "Nova paleta")).clicked() {
                     self.wheel = wheel::Wheel::default();
-                    self.keys = self.wheel.colors();
+                    self.keys = self.wheel.colors().into_iter().map(opaque).collect();
                     self.n = 5;
                     self.source = Source::Wheel;
                     self.name_auto = true;
@@ -739,6 +905,33 @@ impl App {
                     }
                 }
             });
+            ui.menu_button(tr!("Aide", "Help", "Ajuda"), |ui| {
+                ui.label(RichText::new(tr!("Version {}", "Version {}", "Versão {}"; update::current())).color(theme::TEXT_DIM));
+                ui.separator();
+                let busy = self.upd_job.is_some();
+                if ui
+                    .add_enabled(!busy, egui::Button::new(tr!("Vérifier les mises à jour", "Check for updates", "Verificar atualizações")))
+                    .clicked()
+                {
+                    ui.close();
+                    self.check_updates(ctx, true);
+                }
+                if ui
+                    .checkbox(&mut self.upd_prefs.auto, tr!("Vérifier au démarrage", "Check at startup", "Verificar ao iniciar"))
+                    .on_hover_text(tr!(
+                        "Demande à GitHub s'il existe une version plus récente (rien d'autre n'est envoyé)",
+                        "Asks GitHub whether a newer version exists (nothing else is sent)",
+                        "Pergunta ao GitHub se existe uma versão mais recente (nada mais é enviado)"
+                    ))
+                    .changed()
+                {
+                    self.upd_prefs.save();
+                }
+                if ui.button(tr!("Toutes les versions (GitHub)", "All versions (GitHub)", "Todas as versões (GitHub)")).clicked() {
+                    ui.close();
+                    update::open_url(&update::releases_page());
+                }
+            });
         });
     }
 
@@ -797,7 +990,7 @@ impl App {
                     theme::TEXT_DIM,
                 );
                 let strip = Rect::from_min_max(rect.left_top() + vec2(10.0, 21.0), rect.right_bottom() - vec2(8.0, 6.0));
-                paint_strip(painter, strip, &p.colors, false);
+                paint_strip(painter, strip, &p.colors, &p.alphas, false);
                 if resp.clicked() {
                     load = Some(i);
                 }
@@ -818,7 +1011,8 @@ impl App {
             }
         });
         if let Some(i) = load {
-            let f = PaletteFile { name: self.lib[i].name.clone(), path: self.lib[i].path.clone(), colors: self.lib[i].colors.clone() };
+            let l = &self.lib[i];
+            let f = PaletteFile { name: l.name.clone(), path: l.path.clone(), colors: l.colors.clone(), alphas: l.alphas.clone() };
             self.load_file(&f);
         }
         if let Some(p) = reveal {
@@ -1238,7 +1432,7 @@ impl App {
         if let Some(c) = click_color {
             self.materialize();
             if self.keys.len() < MAX_COLORS {
-                self.keys.push(c);
+                self.keys.push(opaque(c));
                 self.n = self.keys.len();
                 self.sel = Some(self.n - 1);
                 self.status = tr!("Couleur ajoutée : {}", "Color added: {}", "Cor adicionada: {}"; hex(c));
@@ -1250,6 +1444,7 @@ impl App {
 
     fn palette_panel(&mut self, ui: &mut Ui) {
         let pal = self.palette();
+        let alphas = self.palette_alpha();
         let sel_valid = self.sel.filter(|&i| i < pal.len());
         theme::header(ui, tr!("Palette", "Palette", "Paleta"), |ui| {
             ui.label(RichText::new(self.source.label()).color(theme::TEXT_DIM).small());
@@ -1259,7 +1454,7 @@ impl App {
             .resizable(false)
             .exact_width(250.0)
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(10))
-            .show_inside(ui, |ui| self.color_editor(ui, &pal, sel_valid));
+            .show_inside(ui, |ui| self.color_editor(ui, &pal, &alphas, sel_valid));
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(10))
@@ -1326,11 +1521,11 @@ impl App {
                     ui.label(tr!("Trier", "Sort", "Ordenar"));
                     if ui.button(tr!("Teinte", "Hue", "Matiz")).clicked() {
                         self.materialize();
-                        extract::sort_hue(&mut self.keys, |c| *c);
+                        extract::sort_hue(&mut self.keys, |c| rgb(*c));
                     }
                     if ui.button(tr!("Luminosité", "Brightness", "Brilho")).clicked() {
                         self.materialize();
-                        self.keys.sort_by(|a, b| color::luma(*a).total_cmp(&color::luma(*b)));
+                        self.keys.sort_by(|a, b| color::luma(rgb(*a)).total_cmp(&color::luma(rgb(*b))));
                     }
                     if ui.button(tr!("Inverser", "Reverse", "Inverter")).clicked() {
                         let src = self.source;
@@ -1340,8 +1535,16 @@ impl App {
                         }
                     }
                     ui.separator();
-                    if ui.button(tr!("Copier hex", "Copy hex", "Copiar hex")).on_hover_text(tr!("Copie les codes #RRGGBB, un par ligne", "Copies the #RRGGBB codes, one per line", "Copia os códigos #RRGGBB, um por linha")).clicked() {
-                        let s: Vec<String> = pal.iter().map(|c| hex(*c)).collect();
+                    if ui
+                        .button(tr!("Copier hex", "Copy hex", "Copiar hex"))
+                        .on_hover_text(tr!(
+                            "Copie les codes #RRGGBB, un par ligne (#RRGGBBAA pour les couleurs transparentes)",
+                            "Copies the #RRGGBB codes, one per line (#RRGGBBAA for transparent colors)",
+                            "Copia os códigos #RRGGBB, um por linha (#RRGGBBAA para as cores transparentes)"
+                        ))
+                        .clicked()
+                    {
+                        let s: Vec<String> = pal.iter().zip(&alphas).map(|(c, a)| hex_a(*c, *a)).collect();
                         ui.ctx().copy_text(s.join("\n"));
                         self.status = tr!("{} codes hex copiés.", "{} hex codes copied.", "{} códigos hex copiados."; pal.len());
                     }
@@ -1353,7 +1556,7 @@ impl App {
 
                 // Dégradé d'aperçu.
                 let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-                paint_strip(ui.painter(), bar, &pal, !self.steps);
+                paint_strip(ui.painter(), bar, &pal, &alphas, !self.steps);
                 ui.painter().rect_stroke(bar, 0.0, Stroke::new(1.0_f32, theme::BG), egui::StrokeKind::Outside);
                 ui.add_space(6.0);
 
@@ -1363,7 +1566,7 @@ impl App {
                     ui.cursor().min,
                     pos2(ui.max_rect().right(), ui.max_rect().bottom() - save_h),
                 );
-                self.swatch_grid(ui, grid, &pal);
+                self.swatch_grid(ui, grid, &pal, &alphas);
                 let row = Rect::from_min_max(pos2(grid.left(), grid.bottom() + 6.0), ui.max_rect().right_bottom());
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
                 let ui = &mut child;
@@ -1380,7 +1583,7 @@ impl App {
             });
     }
 
-    fn swatch_grid(&mut self, ui: &mut Ui, area: Rect, pal: &[Rgb]) {
+    fn swatch_grid(&mut self, ui: &mut Ui, area: Rect, pal: &[Rgb], alphas: &[u8]) {
         let resp = ui.allocate_rect(area, Sense::click_and_drag());
         let (cols, cell) = grid_cell(pal.len(), area.width(), area.height());
         let p = ui.painter_at(area);
@@ -1389,8 +1592,13 @@ impl App {
             let (cx, cy) = ((i % cols) as f32, (i / cols) as f32);
             Rect::from_min_size(area.min + vec2(cx * cell, cy * cell), vec2(cell, cell))
         };
+        let al = |i: usize| alphas.get(i).copied().unwrap_or(255);
         for (i, c) in pal.iter().enumerate() {
-            p.rect_filled(cell_rect(i).shrink(gap), if cell >= 16.0 { 2.0 } else { 0.0 }, c32(*c));
+            let r = cell_rect(i).shrink(gap);
+            if al(i) < 255 {
+                paint_checker(&p, r, (cell / 4.0).clamp(2.0, 8.0));
+            }
+            p.rect_filled(r, if cell >= 16.0 && al(i) == 255 { 2.0 } else { 0.0 }, c32a(*c, al(i)));
         }
         let hit = |q: egui::Pos2| -> Option<usize> {
             if !area.contains(q) {
@@ -1435,7 +1643,7 @@ impl App {
                     let c = self.keys.remove(from);
                     self.keys.insert(t, c);
                     self.sel = Some(t);
-                    self.hex_edit = hex(c);
+                    self.hex_edit = hex_a(rgb(c), c[3]);
                     self.status = tr!("Couleur n° {} déplacée en n° {}.", "Color #{} moved to #{}.", "Cor n.º {} movida para n.º {}."; from + 1, t + 1);
                 }
             }
@@ -1450,7 +1658,7 @@ Glisser pour déplacer",
 Drag to move",
                 "{}  ·  n.º {}
 Arraste para mover";
-                hex(pal[i]),
+                hex_a(pal[i], al(i)),
                 i + 1
             ));
         }
@@ -1460,12 +1668,12 @@ Arraste para mover";
         if resp.clicked() {
             self.sel = resp.interact_pointer_pos().and_then(hit);
             if let Some(i) = self.sel {
-                self.hex_edit = hex(pal[i]);
+                self.hex_edit = hex_a(pal[i], al(i));
             }
         }
     }
 
-    fn color_editor(&mut self, ui: &mut Ui, pal: &[Rgb], sel: Option<usize>) {
+    fn color_editor(&mut self, ui: &mut Ui, pal: &[Rgb], alphas: &[u8], sel: Option<usize>) {
         ui.label(RichText::new(tr!("COULEUR", "COLOR", "COR")).small().color(theme::TEXT_DIM));
         let Some(i) = sel else {
             ui.add_space(6.0);
@@ -1473,36 +1681,80 @@ Arraste para mover";
             ui.add_space(10.0);
             if ui.button(tr!("+ Ajouter une couleur", "+ Add a color", "+ Adicionar uma cor")).clicked() && self.n < MAX_COLORS {
                 self.materialize();
-                let last = *self.keys.last().unwrap_or(&[255, 255, 255]);
+                let last = *self.keys.last().unwrap_or(&[255, 255, 255, 255]);
                 self.keys.push(last);
                 self.n = self.keys.len();
                 self.sel = Some(self.n - 1);
-                self.hex_edit = hex(last);
+                self.hex_edit = hex_a(rgb(last), last[3]);
             }
             return;
         };
+        let alpha = alphas.get(i).copied().unwrap_or(255);
         let mut c32v = c32(pal[i]);
         ui.spacing_mut().slider_width = 200.0;
         let before = c32v;
         egui::color_picker::color_picker_color32(ui, &mut c32v, egui::color_picker::Alpha::Opaque);
-        let mut newc = None;
+        let mut newc: Option<Rgba> = None;
         if c32v != before {
-            newc = Some([c32v.r(), c32v.g(), c32v.b()]);
+            newc = Some([c32v.r(), c32v.g(), c32v.b(), alpha]);
         }
         ui.horizontal(|ui| {
             ui.label(tr!("n° {}", "#{}", "n.º {}"; i + 1));
-            if ui.add(egui::TextEdit::singleline(&mut self.hex_edit).desired_width(80.0)).changed() {
-                if let Some(c) = color::parse_hex(&self.hex_edit) {
+            if ui
+                .add(egui::TextEdit::singleline(&mut self.hex_edit).desired_width(90.0))
+                .on_hover_text(tr!(
+                    "#RRGGBB, ou #RRGGBBAA pour donner aussi l'alpha",
+                    "#RRGGBB, or #RRGGBBAA to set the alpha too",
+                    "#RRGGBB, ou #RRGGBBAA para definir também o alfa"
+                ))
+                .changed()
+            {
+                if let Some(c) = color::parse_hex_rgba(&self.hex_edit) {
                     newc = Some(c);
                 }
             }
         });
+        // Opacité de la couleur (enregistrée dans la palette Resolume).
+        let mut a = alpha;
+        let mut all = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = 120.0;
+            ui.label(tr!("Alpha", "Alpha", "Alfa"));
+            ui.add(egui::Slider::new(&mut a, 0..=255).show_value(true))
+                .on_hover_text(tr!("0 = transparent, 255 = opaque", "0 = transparent, 255 = opaque", "0 = transparente, 255 = opaca"));
+            ui.label(RichText::new(format!("{:.0} %", a as f32 / 2.55)).color(theme::TEXT_DIM).small());
+        });
+        ui.horizontal(|ui| {
+            for (v, label) in [(0u8, "0 %"), (64, "25 %"), (128, "50 %"), (191, "75 %"), (255, "100 %")] {
+                if theme::toggle(ui, a == v, label).clicked() {
+                    a = v;
+                }
+            }
+        });
+        if ui
+            .button(tr!("Appliquer cet alpha à toutes", "Apply this alpha to all", "Aplicar este alfa a todas"))
+            .on_hover_text(tr!("Donne la même opacité à toutes les couleurs de la palette", "Gives every palette color the same opacity", "Dá a mesma opacidade a todas as cores da paleta"))
+            .clicked()
+        {
+            all = true;
+        }
+        if a != alpha && newc.is_none() {
+            newc = Some([pal[i][0], pal[i][1], pal[i][2], a]);
+        }
         if let Some(c) = newc {
             self.materialize();
             self.keys[i] = c;
             if !ui.ctx().wants_keyboard_input() {
-                self.hex_edit = hex(c);
+                self.hex_edit = hex_a(rgb(c), c[3]);
             }
+        }
+        if all {
+            self.materialize();
+            for k in &mut self.keys {
+                k[3] = a;
+            }
+            self.hex_edit = hex_a(pal[i], a);
+            self.status = tr!("Alpha {} appliqué aux {} couleurs.", "Alpha {} applied to the {} colors.", "Alfa {} aplicado às {} cores."; a, self.keys.len());
         }
         ui.horizontal(|ui| {
             if ui.button("<").on_hover_text(tr!("Déplacer à gauche", "Move left", "Mover para a esquerda")).clicked() && i > 0 {
@@ -1531,6 +1783,7 @@ Arraste para mover";
         use pngexport::Kind;
         let Some(mut o) = self.png else { return };
         let pal = self.palette();
+        let alphas = self.palette_alpha();
         let mut keep = true;
         egui::Window::new(tr!("Exporter en PNG", "Export as PNG", "Exportar como PNG")).id(egui::Id::new("png_win"))
             .collapsible(false)
@@ -1580,18 +1833,23 @@ Arraste para mover";
                         let c = o.cell as f32 * k;
                         for (i, col) in pal.iter().enumerate() {
                             let q = r.min + vec2((i % cols) as f32 * c, (i / cols) as f32 * c);
-                            ui.painter().rect_filled(Rect::from_min_size(q, vec2(c + 0.5, c + 0.5)), 0.0, c32(*col));
+                            let a = alphas.get(i).copied().unwrap_or(255);
+                            let cell = Rect::from_min_size(q, vec2(c + 0.5, c + 0.5));
+                            if a < 255 {
+                                paint_checker(ui.painter(), cell, (c / 4.0).clamp(2.0, 8.0));
+                            }
+                            ui.painter().rect_filled(cell, 0.0, c32a(*col, a));
                         }
                     }
-                    Kind::Strip => paint_strip(ui.painter(), r, &pal, false),
-                    Kind::Gradient => paint_strip(ui.painter(), r, &pal, true),
+                    Kind::Strip => paint_strip(ui.painter(), r, &pal, &alphas, false),
+                    Kind::Gradient => paint_strip(ui.painter(), r, &pal, &alphas, true),
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if theme::accent_button(ui, tr!("Enregistrer le PNG…", "Save the PNG…", "Salvar o PNG…")).clicked() {
                         let name = resolume::file_name(&self.name).trim_end_matches(".xml").to_string() + ".png";
                         if let Some(p) = rfd::FileDialog::new().set_file_name(name).add_filter(tr!("Image PNG", "PNG image", "Imagem PNG"), &["png"]).save_file() {
-                            match pngexport::render(&pal, &o, self.space).save(&p) {
+                            match pngexport::render(&pal, &alphas, &o, self.space).save(&p) {
                                 Ok(()) => {
                                     self.status = tr!("PNG exporté : {}", "PNG exported: {}", "PNG exportado: {}"; p.display());
                                     keep = false;
@@ -1644,11 +1902,13 @@ Arraste para mover";
                     ui.add(egui::TextEdit::multiline(&mut text).desired_rows(10).desired_width(380.0));
                     let cols = color::parse_hex_list(&text);
                     let (r, _) = ui.allocate_exact_size(vec2(380.0, 18.0), Sense::hover());
-                    paint_strip(ui.painter(), r, &cols, false);
+                    let rgbs: Vec<Rgb> = cols.iter().map(|&c| rgb(c)).collect();
+                    let als: Vec<u8> = cols.iter().map(|c| c[3]).collect();
+                    paint_strip(ui.painter(), r, &rgbs, &als, false);
                     ui.horizontal(|ui| {
                         if theme::accent_button(ui, &tr!("Importer {} couleurs", "Import {} colors", "Importar {} cores"; cols.len().min(MAX_COLORS))).clicked() && !cols.is_empty() {
                             let k = cols.len().min(MAX_COLORS);
-                            self.set_keys(cols[..k].to_vec(), Source::Manual);
+                            self.set_keys_rgba(cols[..k].to_vec(), Source::Manual);
                             self.n = k;
                             keep = false;
                         }

@@ -1,6 +1,6 @@
 //! Export de la palette en image PNG.
 
-use crate::color::{resample, Rgb, Space};
+use crate::color::{resample, resample_alpha, Rgb, Space};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -56,23 +56,29 @@ impl Opts {
     }
 }
 
-/// Rend la palette en image RVB.
-pub fn render(pal: &[Rgb], o: &Opts, space: Space) -> image::RgbImage {
+/// Rend la palette en image RVBA (`alphas` : opacité de chaque couleur, 255 si absente).
+pub fn render(pal: &[Rgb], alphas: &[u8], o: &Opts, space: Space) -> image::RgbaImage {
     let (w, h) = o.size(pal.len());
     let pal: Vec<Rgb> = if pal.is_empty() { vec![[0, 0, 0]] } else { pal.to_vec() };
+    let alphas: Vec<u8> = (0..pal.len()).map(|i| alphas.get(i).copied().unwrap_or(255)).collect();
+    let px = |c: Rgb, a: u8| image::Rgba([c[0], c[1], c[2], a]);
     match o.kind {
         Kind::Swatches => {
             let cols = o.cols.clamp(1, pal.len() as u32);
             // Cases au-delà de la dernière couleur : gris sombre.
-            image::RgbImage::from_fn(w, h, |x, y| {
+            image::RgbaImage::from_fn(w, h, |x, y| {
                 let i = ((y / o.cell) * cols + x / o.cell) as usize;
-                image::Rgb(pal.get(i).copied().unwrap_or([24, 24, 24]))
+                match pal.get(i) {
+                    Some(&c) => px(c, alphas[i]),
+                    None => px([24, 24, 24], 255),
+                }
             })
         }
-        Kind::Strip => image::RgbImage::from_fn(w, h, |x, _| image::Rgb(pal[x as usize])),
+        Kind::Strip => image::RgbaImage::from_fn(w, h, |x, _| px(pal[x as usize], alphas[x as usize])),
         Kind::Gradient => {
             let row = resample(&pal, w as usize, space, false);
-            image::RgbImage::from_fn(w, h, |x, _| image::Rgb(row[x as usize]))
+            let ra = resample_alpha(&alphas, w as usize, false);
+            image::RgbaImage::from_fn(w, h, |x, _| px(row[x as usize], ra[x as usize]))
         }
     }
 }
@@ -85,19 +91,20 @@ mod tests {
     fn sizes_and_pixels() {
         let pal = vec![[255, 0, 0], [0, 255, 0], [0, 0, 255]];
         let o = Opts { kind: Kind::Strip, height: 1, ..Default::default() };
-        let img = render(&pal, &o, Space::Oklab);
+        let al = [255, 128, 0];
+        let img = render(&pal, &al, &o, Space::Oklab);
         assert_eq!(img.dimensions(), (3, 1));
-        assert_eq!(img.get_pixel(1, 0).0, [0, 255, 0]);
+        assert_eq!(img.get_pixel(1, 0).0, [0, 255, 0, 128]);
 
         let o = Opts { kind: Kind::Swatches, cell: 10, cols: 2, ..Default::default() };
-        let img = render(&pal, &o, Space::Oklab);
+        let img = render(&pal, &al, &o, Space::Oklab);
         assert_eq!(img.dimensions(), (20, 20));
-        assert_eq!(img.get_pixel(15, 5).0, [0, 255, 0]);
-        assert_eq!(img.get_pixel(5, 15).0, [0, 0, 255]);
+        assert_eq!(img.get_pixel(15, 5).0, [0, 255, 0, 128]);
+        assert_eq!(img.get_pixel(5, 15).0, [0, 0, 255, 0]);
 
         let o = Opts { kind: Kind::Gradient, width: 100, height: 4, ..Default::default() };
-        let img = render(&pal, &o, Space::Oklab);
-        assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0]);
-        assert_eq!(img.get_pixel(99, 3).0, [0, 0, 255]);
+        let img = render(&pal, &[], &o, Space::Oklab);
+        assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(99, 3).0, [0, 0, 255, 255]);
     }
 }

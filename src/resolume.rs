@@ -3,13 +3,21 @@
 //! Chaque couleur est un `<Choice name="0xRRGGBBAA 2" value="…"/>` où `value`
 //! est le même entier 32 bits lu en petit-boutiste : 0xAABBGGRR en décimal.
 
-use crate::color::Rgb;
+use crate::color::{Rgb, Rgba};
 use std::path::{Path, PathBuf};
 
 pub struct PaletteFile {
     pub name: String,
     pub path: PathBuf,
     pub colors: Vec<Rgb>,
+    /// Opacité de chaque couleur (même longueur que `colors`).
+    pub alphas: Vec<u8>,
+}
+
+impl PaletteFile {
+    pub fn rgba(&self) -> Vec<Rgba> {
+        self.colors.iter().zip(&self.alphas).map(|(c, &a)| [c[0], c[1], c[2], a]).collect()
+    }
 }
 
 /// Dossier des palettes de Resolume Arena (ou d'Avenue).
@@ -31,8 +39,8 @@ pub fn default_dir() -> PathBuf {
     candidates[0].join("Resolume Arena").join("Presets").join("Color Palettes")
 }
 
-pub fn value_of(c: Rgb) -> u32 {
-    u32::from_le_bytes([c[0], c[1], c[2], 255])
+pub fn value_of(c: Rgba) -> u32 {
+    u32::from_le_bytes(c)
 }
 
 fn unescape(s: &str) -> String {
@@ -57,7 +65,7 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     Some(&tag[i..i + j])
 }
 
-pub fn parse(xml: &str) -> Option<(String, Vec<Rgb>)> {
+pub fn parse(xml: &str) -> Option<(String, Vec<Rgba>)> {
     if !xml.contains("ColorPalette") {
         return None;
     }
@@ -75,11 +83,8 @@ pub fn parse(xml: &str) -> Option<(String, Vec<Rgb>)> {
         // Couleur lue dans `value` (fiable), sinon dans le nom « 0xRRGGBBAA ».
         let c = attr(tag, "value")
             .and_then(|v| v.parse::<u64>().ok())
-            .map(|v| {
-                let b = (v as u32).to_le_bytes();
-                [b[0], b[1], b[2]]
-            })
-            .or_else(|| attr(tag, "name").and_then(crate::color::parse_hex));
+            .map(|v| (v as u32).to_le_bytes())
+            .or_else(|| attr(tag, "name").and_then(|n| crate::color::parse_hex_rgba(n.split(' ').next().unwrap_or(n))));
         if let Some(c) = c {
             colors.push(c);
         }
@@ -89,11 +94,13 @@ pub fn parse(xml: &str) -> Option<(String, Vec<Rgb>)> {
 
 pub fn read(path: &Path) -> Option<PaletteFile> {
     let xml = std::fs::read_to_string(path).ok()?;
-    let (mut name, colors) = parse(&xml)?;
+    let (mut name, cols) = parse(&xml)?;
     if name.is_empty() {
         name = path.file_stem()?.to_string_lossy().into_owned();
     }
-    Some(PaletteFile { name, path: path.to_path_buf(), colors })
+    let colors = cols.iter().map(|&c| crate::color::rgb(c)).collect();
+    let alphas = cols.iter().map(|c| c[3]).collect();
+    Some(PaletteFile { name, path: path.to_path_buf(), colors, alphas })
 }
 
 pub fn list(dir: &Path) -> Vec<PaletteFile> {
@@ -109,8 +116,8 @@ pub fn list(dir: &Path) -> Vec<PaletteFile> {
     v
 }
 
-pub fn to_xml(name: &str, colors: &[Rgb]) -> String {
-    let first = colors.first().copied().unwrap_or([255, 0, 0]);
+pub fn to_xml(name: &str, colors: &[Rgba]) -> String {
+    let first = colors.first().copied().unwrap_or([255, 0, 0, 255]);
     let mut s = String::new();
     s.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\n");
     s.push_str(&format!(
@@ -125,10 +132,11 @@ pub fn to_xml(name: &str, colors: &[Rgb]) -> String {
     ));
     for c in colors {
         s.push_str(&format!(
-            "        <Choice name=\"0x{:02x}{:02x}{:02x}ff 2\" value=\"{}\" enabled=\"1\" active=\"1\"\n                shortName=\"\"/>\n",
+            "        <Choice name=\"0x{:02x}{:02x}{:02x}{:02x} 2\" value=\"{}\" enabled=\"1\" active=\"1\"\n                shortName=\"\"/>\n",
             c[0],
             c[1],
             c[2],
+            c[3],
             value_of(*c)
         ));
     }
@@ -149,7 +157,7 @@ pub fn file_name(name: &str) -> String {
     format!("{s}.xml")
 }
 
-pub fn write(path: &Path, name: &str, colors: &[Rgb]) -> std::io::Result<()> {
+pub fn write(path: &Path, name: &str, colors: &[Rgba]) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
@@ -163,14 +171,16 @@ mod tests {
     #[test]
     fn value_matches_resolume() {
         // Exemple tiré de « Broadway Boogie Woogie.xml ».
-        assert_eq!(value_of([0x31, 0x42, 0x90]), 4287644209);
-        assert_eq!(value_of([0xf0, 0xd3, 0x2d]), 4281193456);
+        assert_eq!(value_of([0x31, 0x42, 0x90, 255]), 4287644209);
+        assert_eq!(value_of([0xf0, 0xd3, 0x2d, 255]), 4281193456);
     }
 
     #[test]
     fn roundtrip() {
-        let cols = vec![[1, 2, 3], [250, 128, 7], [0, 0, 0]];
-        let (n, c) = parse(&to_xml("Test & co", &cols)).unwrap();
+        let cols = vec![[1, 2, 3, 255], [250, 128, 7, 128], [0, 0, 0, 0]];
+        let xml = to_xml("Test & co", &cols);
+        assert!(xml.contains("name=\"0xfa800780 2\""));
+        let (n, c) = parse(&xml).unwrap();
         assert_eq!(n, "Test & co");
         assert_eq!(c, cols);
     }

@@ -3,6 +3,16 @@
 use std::sync::OnceLock;
 
 pub type Rgb = [u8; 3];
+/// Couleur avec opacité (alpha 0 = transparent, 255 = opaque).
+pub type Rgba = [u8; 4];
+
+pub fn rgb(c: Rgba) -> Rgb {
+    [c[0], c[1], c[2]]
+}
+
+pub fn opaque(c: Rgb) -> Rgba {
+    [c[0], c[1], c[2], 255]
+}
 
 fn lin_lut() -> &'static [f32; 256] {
     static LUT: OnceLock<[f32; 256]> = OnceLock::new();
@@ -167,24 +177,67 @@ pub fn resample(keys: &[Rgb], n: usize, space: Space, steps: bool) -> Vec<Rgb> {
         .collect()
 }
 
+/// Ré-échantillonne les opacités des couleurs clés (mêmes positions que `resample`,
+/// interpolation linéaire).
+pub fn resample_alpha(keys: &[u8], n: usize, steps: bool) -> Vec<u8> {
+    if keys.is_empty() || n == 0 {
+        return vec![255; n];
+    }
+    if keys.len() == n {
+        return keys.to_vec();
+    }
+    if keys.len() == 1 {
+        return vec![keys[0]; n];
+    }
+    let k = keys.len();
+    (0..n)
+        .map(|i| {
+            if steps {
+                keys[(i * k / n).min(k - 1)]
+            } else if n == 1 {
+                keys[0]
+            } else {
+                let t = i as f32 / (n - 1) as f32 * (k - 1) as f32;
+                let j = (t.floor() as usize).min(k - 2);
+                (lerp(keys[j] as f32, keys[j + 1] as f32, t - j as f32) + 0.5).clamp(0.0, 255.0) as u8
+            }
+        })
+        .collect()
+}
+
 pub fn hex(c: Rgb) -> String {
     format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
-pub fn parse_hex(s: &str) -> Option<Rgb> {
+/// #RRGGBB si la couleur est opaque, sinon #RRGGBBAA.
+pub fn hex_a(c: Rgb, a: u8) -> String {
+    if a == 255 {
+        hex(c)
+    } else {
+        format!("{}{:02X}", hex(c), a)
+    }
+}
+
+/// Code hex avec alpha éventuel (#RRGGBB → opaque, #RRGGBBAA).
+pub fn parse_hex_rgba(s: &str) -> Option<Rgba> {
     let s = s.trim().trim_start_matches('#');
     let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
     if (s.len() != 6 && s.len() != 8) || !s.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let v = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
-    Some([v(0)?, v(2)?, v(4)?])
+    let a = if s.len() == 8 { v(6)? } else { 255 };
+    Some([v(0)?, v(2)?, v(4)?, a])
 }
 
-/// Trouve tous les codes hex (#RRGGBB, 0xRRGGBB, RRGGBBAA) d'un texte.
-pub fn parse_hex_list(text: &str) -> Vec<Rgb> {
+pub fn parse_hex(s: &str) -> Option<Rgb> {
+    parse_hex_rgba(s).map(rgb)
+}
+
+/// Trouve tous les codes hex (#RRGGBB, 0xRRGGBB, RRGGBBAA) d'un texte, alpha compris.
+pub fn parse_hex_list(text: &str) -> Vec<Rgba> {
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '#')
-        .filter_map(parse_hex)
+        .filter_map(parse_hex_rgba)
         .collect()
 }
 
@@ -289,6 +342,17 @@ mod tests {
         assert_eq!(parse_hex("#314290"), Some([0x31, 0x42, 0x90]));
         assert_eq!(parse_hex("0x314290ff"), Some([0x31, 0x42, 0x90]));
         assert_eq!(parse_hex_list("#FF0000, 00ff00\n0x0000FFFF").len(), 3);
+        assert_eq!(parse_hex_rgba("#11223380"), Some([0x11, 0x22, 0x33, 0x80]));
+        assert_eq!(parse_hex_rgba("#112233"), Some([0x11, 0x22, 0x33, 255]));
+        assert_eq!(hex_a([0x11, 0x22, 0x33], 0x80), "#11223380");
+        assert_eq!(hex_a([0x11, 0x22, 0x33], 255), "#112233");
+    }
+
+    #[test]
+    fn resample_alpha_ends() {
+        let a = resample_alpha(&[0, 255], 3, false);
+        assert_eq!(a, vec![0, 128, 255]);
+        assert_eq!(resample_alpha(&[10, 200], 4, true), vec![10, 10, 200, 200]);
     }
 
     #[test]
