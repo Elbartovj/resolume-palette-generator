@@ -1,5 +1,70 @@
 # Resolume Palette Generator
 
+Color palette creator for Resolume Arena / Avenue (Rust + egui).
+
+Palettes are saved to `Documents\Resolume Arena\Presets\Color Palettes`
+(or another folder, via File → Change folder…). You can then use them anywhere
+Resolume offers a color palette.
+
+> **Resolume already open?** Resolume reads palettes at startup: a palette saved or
+> edited while it is running only shows up after you **restart** it.
+
+## Features
+
+- **Interface in English, French or Portuguese** (Language menu). On first launch, the
+  Windows language is used (English by default), then your choice is remembered.
+  Automatic palette names are still in French, English or a mix of both.
+- **Color wheel**, Adobe Color style: RYB wheel, 10 harmonies (analogous, monochromatic,
+  triad, complementary, split complementary, double split complementary, square, compound,
+  shades, custom), 2 to 12 colors on the wheel, hue / saturation / brightness controls.
+- **Image**: colors are extracted as soon as an image is opened or dropped.
+  - “Dominant”: k-means in OKLab, the most present colors.
+  - “Varied”: the colors furthest apart from each other, accents included.
+  - Sort by brightness, hue or frequency, with markers on the image.
+  - Drag across the image to pick a gradient (straight line or lasso); click to add one color.
+- **Screen eyedropper** (Ctrl+E), like the EmberGen gradient picker: the screen is frozen
+  (all monitors), press at the start and release at the end. Two modes, chosen at the top
+  right or with the L key while picking: **straight line**, or **lasso**, which follows the
+  mouse exactly. A line shows the path, with a magnifier and a gradient preview. A single
+  click picks one color; Esc or right-click cancels. The capture stays in the Image tab so
+  you can redraw the line.
+- **Screenshot** (Image tab): all screens, a single screen, or a specific application
+  window, captured even if it is hidden behind others or minimized.
+- **Zoom** in the image or capture: mouse wheel (around the cursor), right or middle drag
+  to pan, “Fit” or the 0 key to see the whole image again.
+- **Palette**: 1 to 256 colors. OKLab / RGB / HSV interpolation, as a gradient or in steps.
+  Edit, move, duplicate, delete and sort colors. Copy and paste hex codes too: Ctrl+V
+  pastes a list of #RRGGBB.
+- **Library**: your existing Resolume palettes, ready to reload and edit.
+- **Automatic name** inspired by the colors (dominant hues and mood), in French, English or
+  mixed: “Lagon électrique”, “Les Nuits de Cobalt”, “Acid Confetti”, “Braise 808”…
+  The “Another name” button draws a new one.
+
+## Resolume format
+
+Each color is a `<Choice name="0xRRGGBBAA 2" value="N"/>`, where `N` is the same integer read
+backwards: `0xAABBGGRR` in decimal. See `src/resolume.rs`.
+
+## Download
+
+The Windows exe is in [Releases](https://github.com/Elbartovj/resolume-palette-generator/releases).
+Until it is signed, Windows may show “Windows protected your PC”:
+click “More info”, then “Run anyway”.
+
+## Build
+
+    cargo build --release
+    target\release\resolume-palettes.exe [image or palette.xml]
+
+## License
+
+MIT, see [LICENSE](LICENSE).
+
+---
+
+<details>
+<summary><b>🇫🇷 Version française</b> (cliquer pour ouvrir)</summary>
+
 Créateur de palettes de couleurs pour Resolume Arena / Avenue (Rust + egui).
 
 Les palettes sont enregistrées dans `Documents\Resolume Arena\Presets\Color Palettes`
@@ -9,7 +74,7 @@ où Resolume propose une palette de couleurs.
 > **Resolume déjà ouvert ?** Resolume lit les palettes au démarrage : une palette
 > enregistrée ou modifiée pendant qu'il tourne n'apparaît qu'après l'avoir **redémarré**.
 
-## Fonctions
+### Fonctions
 
 - **Interface en français, anglais ou portugais** (menu Langue). Au premier lancement,
   c'est la langue de Windows qui est utilisée (anglais par défaut), puis le choix est
@@ -41,22 +106,24 @@ où Resolume propose une palette de couleurs.
   en anglais ou mélangé : « Lagon électrique », « Les Nuits de Cobalt », « Acid Confetti »,
   « Braise 808 »… Bouton « Autre nom » pour en tirer un autre.
 
-## Format Resolume
+### Format Resolume
 
 Chaque couleur est un `<Choice name="0xRRGGBBAA 2" value="N"/>`, où `N` est le même entier lu
 à l'envers : `0xAABBGGRR` en décimal. Voir `src/resolume.rs`.
 
-## Télécharger
+### Télécharger
 
 L'exe Windows est dans les [Releases](https://github.com/Elbartovj/resolume-palette-generator/releases).
 Tant qu'il n'est pas signé, Windows peut afficher « Windows a protégé votre ordinateur » :
 cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 
-## Compiler
+### Compiler
 
     cargo build --release
     target\release\resolume-palettes.exe [image ou palette.xml]
 
-## Licence
+### Licence
 
 MIT, voir [LICENSE](LICENSE).
+
+</details>
