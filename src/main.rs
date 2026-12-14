@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod i18n;
+mod alphatrace;
 mod color;
 mod icon;
 mod naming;
@@ -125,6 +126,16 @@ struct App {
     sel: Option<usize>,
     /// Case de la palette en cours de glisser-déposer.
     drag_from: Option<usize>,
+    /// Mode « Alpha click » : un clic rend une couleur transparente, un glisser trace un dégradé d'alpha.
+    alpha_mode: bool,
+    /// Case alpha transparente en cours de glisser depuis son bouton.
+    alpha_drag: bool,
+    /// Dernier tracé du mode Alpha click (encore réglable).
+    trace: Option<alphatrace::Trace>,
+    alpha_sens: alphatrace::Sens,
+    /// Intensité du dégradé : 1 = le point le plus transparent est à alpha 0.
+    alpha_int: f32,
+    alpha_courbe: alphatrace::Courbe,
     hex_edit: String,
     status: String,
     overwrite: Option<PathBuf>,
@@ -187,6 +198,12 @@ impl App {
             lib_sel: None,
             sel: None,
             drag_from: None,
+            alpha_mode: false,
+            alpha_drag: false,
+            trace: None,
+            alpha_sens: alphatrace::Sens::Debut,
+            alpha_int: 1.0,
+            alpha_courbe: alphatrace::Courbe::Lineaire,
             hex_edit: String::new(),
             status: String::new(),
             overwrite: None,
@@ -771,6 +788,10 @@ impl eframe::App for App {
             .show(ctx, |ui| self.center(ui, ctx));
 
         self.dialogs(ctx);
+        // Case alpha lâchée hors de la palette : on l'oublie.
+        if self.alpha_drag && !ctx.input(|i| i.pointer.primary_down()) {
+            self.alpha_drag = false;
+        }
         if self.job.is_some() || self.pick.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -811,6 +832,10 @@ impl App {
                     egui::Key::O if modifiers.command => self.open_image_dialog(),
                     egui::Key::E if modifiers.command => self.start_pick(ctx),
                     egui::Key::Delete => self.delete_sel(),
+                    egui::Key::Escape if self.alpha_mode => {
+                        self.alpha_mode = false;
+                        self.trace = None;
+                    }
                     _ => {}
                 },
                 _ => {}
@@ -1443,6 +1468,10 @@ impl App {
     // ------------------------------------------------------------ palette
 
     fn palette_panel(&mut self, ui: &mut Ui) {
+        // Palette modifiée autrement (autre couleur, tri, nombre…) : le tracé alpha n'est plus réglable.
+        if self.trace.as_ref().is_some_and(|t| t.applied != self.keys || self.keys.len() != self.n) {
+            self.trace = None;
+        }
         let pal = self.palette();
         let alphas = self.palette_alpha();
         let sel_valid = self.sel.filter(|&i| i < pal.len());
@@ -1552,6 +1581,7 @@ impl App {
                         self.paste = Some(String::new());
                     }
                 });
+                self.alpha_tools(ui, pal.len());
                 ui.add_space(4.0);
 
                 // Dégradé d'aperçu.
@@ -1614,62 +1644,336 @@ impl App {
             p.rect_stroke(r.expand(1.0), 2.0, Stroke::new(3.0_f32, Color32::BLACK), egui::StrokeKind::Inside);
             p.rect_stroke(r.expand(1.0), 2.0, Stroke::new(1.5_f32, Color32::WHITE), egui::StrokeKind::Inside);
         }
-        // Glisser-déposer : on attrape une case et on la lâche à sa nouvelle place.
-        if resp.drag_started_by(egui::PointerButton::Primary) {
-            self.drag_from = ui.input(|i| i.pointer.press_origin()).and_then(hit);
-        }
-        if let Some(from) = self.drag_from.filter(|&f| f < pal.len()) {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-            let target = resp.interact_pointer_pos().and_then(hit);
-            // Case d'origine estompée, place d'arrivée encadrée, couleur qui suit la souris.
-            p.rect_filled(cell_rect(from).shrink(gap), 0.0, Color32::from_black_alpha(170));
-            if let Some(t) = target.filter(|&t| t != from) {
-                let r = cell_rect(t);
-                let edge = if t < from { r.left() } else { r.right() };
-                p.line_segment([pos2(edge, r.top()), pos2(edge, r.bottom())], Stroke::new(3.0_f32, Color32::WHITE));
-                p.rect_stroke(r, 0.0, Stroke::new(1.5_f32, theme::ACCENT), egui::StrokeKind::Inside);
+        if self.alpha_mode {
+            self.alpha_trace_input(ui, &resp, area, cell, &hit);
+            if !self.trace.as_ref().is_some_and(|t| t.dessin) {
+                if let Some(i) = resp.hover_pos().and_then(hit) {
+                    p.rect_stroke(cell_rect(i), 0.0, Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+                    resp.clone().on_hover_text(tr!(
+                        "{}  ·  n° {}\nClic : rendre transparente\nClic maintenu en glissant : dégradé d'alpha",
+                        "{}  ·  #{}\nClick: make transparent\nClick and drag: alpha gradient",
+                        "{}  ·  n.º {}\nClique: tornar transparente\nClique e arraste: degradê de alfa";
+                        hex_a(pal[i], al(i)),
+                        i + 1
+                    ));
+                }
             }
-            if let Some(m) = resp.interact_pointer_pos() {
-                let s = cell.clamp(18.0, 40.0);
-                let g = Rect::from_center_size(m, vec2(s, s));
-                let top = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag_swatch")));
-                top.rect_filled(g.expand(2.0), 3.0, Color32::BLACK);
-                top.rect_filled(g, 2.0, c32(pal[from]));
+            if resp.hovered() || resp.is_pointer_button_down_on() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+        } else if !self.alpha_drag {
+            // Glisser-déposer : on attrape une case et on la lâche à sa nouvelle place.
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                self.drag_from = ui.input(|i| i.pointer.press_origin()).and_then(hit);
+            }
+            if let Some(from) = self.drag_from.filter(|&f| f < pal.len()) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                let target = resp.interact_pointer_pos().and_then(hit);
+                // Case d'origine estompée, place d'arrivée encadrée, couleur qui suit la souris.
+                p.rect_filled(cell_rect(from).shrink(gap), 0.0, Color32::from_black_alpha(170));
+                if let Some(t) = target.filter(|&t| t != from) {
+                    let r = cell_rect(t);
+                    let edge = if t < from { r.left() } else { r.right() };
+                    p.line_segment([pos2(edge, r.top()), pos2(edge, r.bottom())], Stroke::new(3.0_f32, Color32::WHITE));
+                    p.rect_stroke(r, 0.0, Stroke::new(1.5_f32, theme::ACCENT), egui::StrokeKind::Inside);
+                }
+                if let Some(m) = resp.interact_pointer_pos() {
+                    let s = cell.clamp(18.0, 40.0);
+                    let g = Rect::from_center_size(m, vec2(s, s));
+                    let top = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag_swatch")));
+                    top.rect_filled(g.expand(2.0), 3.0, Color32::BLACK);
+                    top.rect_filled(g, 2.0, c32(pal[from]));
+                }
+                if resp.drag_stopped() {
+                    self.drag_from = None;
+                    if let Some(t) = target.filter(|&t| t != from) {
+                        self.materialize();
+                        let c = self.keys.remove(from);
+                        self.keys.insert(t, c);
+                        self.sel = Some(t);
+                        self.hex_edit = hex_a(rgb(c), c[3]);
+                        self.status = tr!("Couleur n° {} déplacée en n° {}.", "Color #{} moved to #{}.", "Cor n.º {} movida para n.º {}."; from + 1, t + 1);
+                    }
+                }
+            } else if let Some(i) = resp.hover_pos().and_then(hit) {
+                let r = cell_rect(i);
+                p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                resp.clone().on_hover_text(tr!(
+                    "{}  ·  n° {}
+    Glisser pour déplacer",
+                    "{}  ·  #{}
+    Drag to move",
+                    "{}  ·  n.º {}
+    Arraste para mover";
+                    hex_a(pal[i], al(i)),
+                    i + 1
+                ));
             }
             if resp.drag_stopped() {
                 self.drag_from = None;
-                if let Some(t) = target.filter(|&t| t != from) {
-                    self.materialize();
-                    let c = self.keys.remove(from);
-                    self.keys.insert(t, c);
-                    self.sel = Some(t);
-                    self.hex_edit = hex_a(rgb(c), c[3]);
-                    self.status = tr!("Couleur n° {} déplacée en n° {}.", "Color #{} moved to #{}.", "Cor n.º {} movida para n.º {}."; from + 1, t + 1);
+            }
+            if resp.clicked() {
+                self.sel = resp.interact_pointer_pos().and_then(hit);
+                if let Some(i) = self.sel {
+                    self.hex_edit = hex_a(pal[i], al(i));
                 }
             }
-        } else if let Some(i) = resp.hover_pos().and_then(hit) {
-            let r = cell_rect(i);
-            p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-            resp.clone().on_hover_text(tr!(
-                "{}  ·  n° {}
-Glisser pour déplacer",
-                "{}  ·  #{}
-Drag to move",
-                "{}  ·  n.º {}
-Arraste para mover";
-                hex_a(pal[i], al(i)),
-                i + 1
-            ));
         }
-        if resp.drag_stopped() {
-            self.drag_from = None;
-        }
-        if resp.clicked() {
-            self.sel = resp.interact_pointer_pos().and_then(hit);
-            if let Some(i) = self.sel {
-                self.hex_edit = hex_a(pal[i], al(i));
+
+        // Case alpha glissée depuis son bouton : barre d'insertion, puis insertion au lâcher.
+        if self.alpha_drag && !pal.is_empty() {
+            let m = ui.input(|i| i.pointer.latest_pos());
+            let target = m.filter(|q| area.contains(*q)).map(|q| match hit(q) {
+                Some(i) if q.x < cell_rect(i).center().x => i,
+                Some(i) => i + 1,
+                None => pal.len(),
+            });
+            if let Some(t) = target {
+                let (x, r) = if t < pal.len() { (cell_rect(t).left(), cell_rect(t)) } else { (cell_rect(t - 1).right(), cell_rect(t - 1)) };
+                p.line_segment([pos2(x, r.top() - 2.0), pos2(x, r.bottom() + 2.0)], Stroke::new(5.0_f32, Color32::BLACK));
+                p.line_segment([pos2(x, r.top() - 2.0), pos2(x, r.bottom() + 2.0)], Stroke::new(3.0_f32, Color32::WHITE));
             }
+            if let Some(m) = m {
+                let s = cell.clamp(18.0, 40.0);
+                let g = Rect::from_center_size(m, vec2(s, s));
+                let top = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag_alpha")));
+                top.rect_filled(g.expand(2.0), 3.0, Color32::BLACK);
+                paint_checker(&top, g, s / 4.0);
+            }
+            if ui.input(|i| i.pointer.any_released()) {
+                self.alpha_drag = false;
+                if let Some(t) = target {
+                    self.insert_alpha(t);
+                }
+            }
+        }
+
+        // Tracé alpha : cases encadrées, ligne dans l'ordre de passage, point de départ et flèche.
+        if self.alpha_mode {
+            if let Some(t) = &self.trace {
+                let cells: Vec<usize> = t.cells.iter().copied().filter(|&c| c < pal.len()).collect();
+                for &c in &cells {
+                    p.rect_stroke(cell_rect(c), 0.0, Stroke::new(1.5_f32, theme::ACCENT), egui::StrokeKind::Inside);
+                }
+                let pts: Vec<egui::Pos2> = cells.iter().map(|&c| cell_rect(c).center()).collect();
+                if pts.len() >= 2 {
+                    p.add(egui::Shape::line(pts.clone(), Stroke::new(4.5_f32, Color32::from_black_alpha(200))));
+                    p.add(egui::Shape::line(pts.clone(), Stroke::new(2.0_f32, theme::ACCENT)));
+                    let (a, b) = (pts[pts.len() - 2], pts[pts.len() - 1]);
+                    let dir = (b - a).normalized();
+                    let s = (cell * 0.32).clamp(6.0, 13.0);
+                    let tri = vec![b + dir * s * 0.5, b - dir * s * 0.5 + dir.rot90() * s * 0.6, b - dir * s * 0.5 - dir.rot90() * s * 0.6];
+                    p.add(egui::Shape::convex_polygon(tri, theme::ACCENT, Stroke::new(1.0_f32, Color32::BLACK)));
+                }
+                if let Some(&s0) = pts.first() {
+                    let r = (cell * 0.14).clamp(3.0, 7.0);
+                    p.circle(s0, r, Color32::WHITE, Stroke::new(1.5_f32, Color32::BLACK));
+                }
+                if cell >= 30.0 {
+                    for &c in &cells {
+                        let a = self.keys.get(c).map_or(255, |k| k[3]);
+                        let r = cell_rect(c);
+                        let txt = format!("{:.0}%", a as f32 / 2.55);
+                        let at = pos2(r.center().x, r.bottom() - 7.0);
+                        let g = p.layout_no_wrap(txt, FontId::proportional(10.0), Color32::WHITE);
+                        let bg = Rect::from_center_size(at, g.size() + vec2(4.0, 0.0));
+                        p.rect_filled(bg, 2.0, Color32::from_black_alpha(190));
+                        p.galley(bg.min + vec2(2.0, 0.0), g, Color32::WHITE);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Souris en mode Alpha click : clic = une case transparente, glisser = tracé du dégradé.
+    fn alpha_trace_input(&mut self, ui: &Ui, resp: &egui::Response, _area: Rect, cell: f32, hit: &dyn Fn(egui::Pos2) -> Option<usize>) {
+        if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
+            if !self.trace.as_ref().is_some_and(|t| t.dessin) {
+                self.materialize();
+                self.trace = Some(alphatrace::Trace::new(&self.keys));
+                self.sel = None;
+            }
+            let m = ui.input(|i| i.pointer.interact_pos());
+            if let (Some(t), Some(m)) = (self.trace.as_mut(), m) {
+                // On échantillonne le trajet depuis la dernière image pour ne sauter aucune case.
+                let from = t.last_pos.unwrap_or(m);
+                let steps = ((m - from).length() / (cell * 0.25).max(1.0)).ceil().max(1.0) as usize;
+                for s in 0..=steps {
+                    if let Some(i) = hit(from + (m - from) * (s as f32 / steps as f32)) {
+                        t.push(i);
+                    }
+                }
+                t.last_pos = Some(m);
+            }
+            self.apply_trace();
+        } else if self.trace.as_ref().is_some_and(|t| t.dessin) {
+            let n = self.trace.as_ref().map_or(0, |t| t.cells.len());
+            if n == 0 {
+                self.trace = None;
+            } else if let Some(t) = self.trace.as_mut() {
+                t.dessin = false;
+                t.last_pos = None;
+                self.status = if n == 1 {
+                    tr!("Couleur rendue transparente.", "Color made transparent.", "Cor tornada transparente.").to_string()
+                } else {
+                    tr!(
+                        "Dégradé d'alpha sur {} couleurs : réglez l'intensité et la longueur au-dessus de la palette.",
+                        "Alpha gradient over {} colors: adjust strength and length above the palette.",
+                        "Degradê de alfa em {} cores: ajuste a intensidade e o comprimento acima da paleta.";
+                        n
+                    )
+                };
+            }
+        }
+    }
+
+    /// Recalcule les alphas du tracé avec les réglages actuels.
+    fn apply_trace(&mut self) {
+        if let Some(t) = &mut self.trace {
+            if t.orig.len() == self.keys.len() {
+                t.appliquer(&mut self.keys, self.alpha_sens, self.alpha_int, self.alpha_courbe);
+            }
+        }
+    }
+
+    /// Insère une case 100 % transparente (teinte de sa voisine, pour un fondu propre dans Resolume).
+    fn insert_alpha(&mut self, at: usize) {
+        if self.n >= MAX_COLORS {
+            self.status = tr!("Palette pleine ({} couleurs).", "Palette full ({} colors).", "Paleta cheia ({} cores)."; MAX_COLORS);
+            return;
+        }
+        self.materialize();
+        let at = at.min(self.keys.len());
+        let near = if at > 0 { self.keys[at - 1] } else { self.keys.first().copied().unwrap_or([255; 4]) };
+        let c = [near[0], near[1], near[2], 0];
+        self.keys.insert(at, c);
+        self.n = self.keys.len();
+        self.sel = Some(at);
+        self.hex_edit = hex_a(rgb(c), 0);
+        self.status = tr!("Case transparente ajoutée en n° {}.", "Transparent cell added at #{}.", "Casa transparente adicionada na n.º {}."; at + 1);
+    }
+
+    /// Bouton de la case alpha, mode Alpha click et réglages du dégradé.
+    fn alpha_tools(&mut self, ui: &mut Ui, len: usize) {
+        use alphatrace::{Courbe, Sens};
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            let (r, resp) = ui.allocate_exact_size(vec2(86.0, 22.0), Sense::click_and_drag());
+            let p = ui.painter();
+            p.rect_filled(r, 3.0, if resp.hovered() || self.alpha_drag { theme::HOVER } else { theme::WIDGET });
+            let sw = Rect::from_min_size(r.min + vec2(5.0, 4.0), vec2(14.0, 14.0));
+            paint_checker(p, sw, 3.5);
+            p.rect_stroke(sw, 0.0, Stroke::new(1.0_f32, Color32::BLACK), egui::StrokeKind::Outside);
+            p.text(pos2(sw.right() + 7.0, r.center().y), Align2::LEFT_CENTER, tr!("+ Alpha", "+ Alpha", "+ Alfa"), FontId::proportional(13.0), theme::TEXT);
+            if resp.drag_started() {
+                self.alpha_drag = true;
+            }
+            if self.alpha_drag {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            if resp.clicked() {
+                self.insert_alpha(len);
+            }
+            resp.on_hover_text(tr!(
+                "Case 100 % transparente : glissez-la dans la palette à l'endroit voulu (clic = à la fin)",
+                "100 % transparent cell: drag it into the palette where you want it (click = at the end)",
+                "Casa 100 % transparente: arraste-a para a paleta onde quiser (clique = no fim)"
+            ));
+            if theme::toggle(ui, self.alpha_mode, tr!("Alpha click", "Alpha click", "Alpha click"))
+                .on_hover_text(tr!(
+                    "Clic sur une couleur : elle devient transparente.\nClic maintenu en passant sur plusieurs couleurs : dégradé d'alpha le long du tracé.\nÉchap pour quitter.",
+                    "Click a color: it becomes transparent.\nClick and drag over several colors: alpha gradient along the trace.\nEsc to leave.",
+                    "Clique numa cor: ela fica transparente.\nClique e arraste sobre várias cores: degradê de alfa ao longo do traçado.\nEsc para sair."
+                ))
+                .clicked()
+            {
+                self.alpha_mode = !self.alpha_mode;
+                self.trace = None;
+            }
+            if self.alpha_mode {
+                ui.separator();
+                for s in Sens::ALL {
+                    if theme::toggle(ui, self.alpha_sens == s, s.label()).on_hover_text(s.tip()).clicked() {
+                        self.alpha_sens = s;
+                        changed = true;
+                    }
+                }
+            }
+        });
+        if self.alpha_mode {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().slider_width = 110.0;
+                ui.label(tr!("Intensité", "Strength", "Intensidade"));
+                let mut v = self.alpha_int * 100.0;
+                if ui
+                    .add(egui::Slider::new(&mut v, 0.0..=100.0).suffix(" %").fixed_decimals(0))
+                    .on_hover_text(tr!(
+                        "100 % : le point le plus transparent est invisible. 50 % : il garde la moitié de son opacité.",
+                        "100 %: the most transparent point is invisible. 50 %: it keeps half its opacity.",
+                        "100 %: o ponto mais transparente fica invisível. 50 %: ele guarda metade da opacidade."
+                    ))
+                    .changed()
+                {
+                    self.alpha_int = v / 100.0;
+                    changed = true;
+                }
+                ui.separator();
+                ui.label(tr!("Longueur", "Length", "Comprimento"));
+                let sens = self.alpha_sens;
+                match self.trace.as_mut().filter(|t| !t.cells.is_empty()) {
+                    Some(t) => {
+                        let auto = t.longueur.is_none();
+                        let mut l = t.longueur(sens);
+                        let max = (t.cells.len() as f32).max(2.0);
+                        if ui
+                            .add(egui::Slider::new(&mut l, 0.5..=max).step_by(0.5).suffix(tr!(" cases", " cells", " casas")))
+                            .on_hover_text(tr!(
+                                "Nombre de cases sur lequel l'alpha remonte. Plus court : opaque plus tôt. Plus long : ne remonte pas jusqu'au bout.",
+                                "How many cells the alpha takes to rise. Shorter: opaque sooner. Longer: never fully back.",
+                                "Quantas casas o alfa leva para subir. Mais curto: opaco mais cedo. Mais longo: não volta totalmente."
+                            ))
+                            .changed()
+                        {
+                            t.longueur = Some(l);
+                            changed = true;
+                        }
+                        if theme::toggle(ui, auto, tr!("Auto", "Auto", "Auto"))
+                            .on_hover_text(tr!("Le dégradé finit pile au bout du tracé", "The gradient ends exactly at the end of the trace", "O degradê termina exatamente no fim do traçado"))
+                            .clicked()
+                        {
+                            t.longueur = None;
+                            changed = true;
+                        }
+                    }
+                    None => {
+                        ui.label(RichText::new(tr!("(faites un tracé)", "(draw a trace)", "(faça um traçado)")).color(theme::TEXT_DIM).small());
+                    }
+                }
+                ui.separator();
+                ui.label(tr!("Courbe", "Curve", "Curva"));
+                for c in Courbe::ALL {
+                    if theme::toggle(ui, self.alpha_courbe == c, c.label()).on_hover_text(c.tip()).clicked() {
+                        self.alpha_courbe = c;
+                        changed = true;
+                    }
+                }
+                if let Some(t) = &self.trace {
+                    ui.separator();
+                    if ui.button(tr!("Annuler le tracé", "Undo trace", "Desfazer traçado")).clicked() {
+                        let orig = t.orig.clone();
+                        for (k, a) in self.keys.iter_mut().zip(orig) {
+                            k[3] = a;
+                        }
+                        self.trace = None;
+                    }
+                }
+            });
+        }
+        if changed {
+            self.apply_trace();
         }
     }
 

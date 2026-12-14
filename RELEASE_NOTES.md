@@ -1,12 +1,12 @@
-- Alpha per color: each color has its own opacity (slider, quick 0/25/50/75/100 % buttons, "Apply this alpha to all"). Saved in the Resolume palette, shown over a checkerboard, kept in PNG exports. Hex codes accept #RRGGBBAA.
-- Update check: a banner tells you when a new version is out. Help menu: check now, or turn the startup check off.
+- "+ Alpha" button: drag it into the palette to insert a 100 % transparent cell where you drop it (click = add at the end).
+- "Alpha click" mode: click a color to make it transparent. Click and drag over several colors to draw an alpha gradient along your trace, shown on the palette. Four directions (transparent → opaque, opaque → transparent, from both ends, from the center), with strength, length and curve adjustable after the trace. Esc to leave.
 
 —
 
-- Alpha par couleur : chaque couleur a sa propre opacité (curseur, boutons 0/25/50/75/100 %, « Appliquer cet alpha à toutes »). Enregistrée dans la palette Resolume, affichée sur un damier, conservée dans les exports PNG. Les codes hex acceptent #RRGGBBAA.
-- Mises à jour : un bandeau prévient quand une nouvelle version sort. Menu Aide : vérifier maintenant, ou couper la vérification au démarrage.
+- Bouton « + Alpha » : glissez-le dans la palette pour insérer une case 100 % transparente là où vous la lâchez (clic = ajout à la fin).
+- Mode « Alpha click » : un clic rend une couleur transparente. Un clic maintenu en passant sur plusieurs couleurs trace un dégradé d'alpha le long du passage, affiché sur la palette. Quatre sens (transparent → opaque, opaque → transparent, depuis les bords, depuis le centre), avec intensité, longueur et courbe réglables après le tracé. Échap pour quitter.
 
 —
 
-- Alfa por cor: cada cor tem sua própria opacidade (controle deslizante, botões 0/25/50/75/100 %, "Aplicar este alfa a todas"). Salvo na paleta do Resolume, exibido sobre um xadrez, mantido nas exportações PNG. Os códigos hex aceitam #RRGGBBAA.
-- Atualizações: um aviso mostra quando uma nova versão sai. Menu Ajuda: verificar agora, ou desligar a verificação ao iniciar.
+- Botão "+ Alfa": arraste-o para a paleta para inserir uma casa 100 % transparente onde soltar (clique = adiciona no fim).
+- Modo "Alpha click": clique numa cor para torná-la transparente. Clique e arraste sobre várias cores para traçar um degradê de alfa ao longo do caminho, exibido na paleta. Quatro sentidos (transparente → opaca, opaca → transparente, das pontas, do centro), com intensidade, comprimento e curva ajustáveis depois do traçado. Esc para sair.

@@ -48,6 +48,11 @@ click “More info”, then “Run anyway”.
   buttons, “Apply this alpha to all”). It is saved in the Resolume palette, interpolated
   like the colors, shown over a checkerboard, and kept in PNG exports. Hex codes accept
   #RRGGBBAA.
+- **Transparent cells and alpha gradients**: drag the “+ Alpha” button into the palette to
+  insert a 100 % transparent cell. In “Alpha click” mode, a click makes a color transparent;
+  click and drag over several colors to draw an alpha gradient along your trace (shown on the
+  palette). Four directions (transparent → opaque, opaque → transparent, from both ends, from
+  the center), plus strength, length and curve, all adjustable after the trace.
 - **Update check**: at startup the app asks GitHub for the latest release and shows a banner
   when a newer version exists (Download, What's new, Skip this version). Help menu: check
   now, turn the startup check off. Only a request to the GitHub API, nothing else is sent.
@@ -123,6 +128,12 @@ cliquez sur « Informations complémentaires » puis « Exécuter quand même »
   0/25/50/75/100 %, « Appliquer cet alpha à toutes »). Elle est enregistrée dans la palette
   Resolume, interpolée comme les couleurs, affichée sur un damier et conservée dans les
   exports PNG. Les codes hex acceptent #RRGGBBAA.
+- **Cases transparentes et dégradés d'alpha** : glissez le bouton « + Alpha » dans la palette
+  pour insérer une case 100 % transparente. En mode « Alpha click », un clic rend une couleur
+  transparente ; un clic maintenu sur plusieurs couleurs trace un dégradé d'alpha le long du
+  passage (tracé affiché sur la palette). Quatre sens (transparent → opaque, opaque →
+  transparent, depuis les bords, depuis le centre), plus intensité, longueur et courbe,
+  réglables après le tracé.
 - **Mises à jour** : au démarrage, l'appli demande à GitHub la dernière release et affiche un
   bandeau si une version plus récente existe (Télécharger, Nouveautés, Ignorer cette version).
   Menu Aide : vérifier maintenant, désactiver la vérification au démarrage. Seule une requête
